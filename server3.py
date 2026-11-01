@@ -157,6 +157,23 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                                admin_ids, ADMINLOG, SALES, TEMPORASMS_API_KEY,
                                BOTUSER, CHANNEL, exchange_rate=100.0):  # $1 = ₹100 everywhere
 
+    # Shared branding: env-set BOT_USERNAME wins; otherwise the username is
+    # resolved from Telegram (get_me) at startup.  Every log message uses the
+    # same premium footer with the admin-configured channel username.
+    def _s3_bot_username() -> str:
+        try:
+            from branding import get_bot_username
+            return get_bot_username() or BOTUSER
+        except Exception:
+            return BOTUSER
+
+    def _s3_log_footer() -> str:
+        try:
+            from branding import log_footer
+            return log_footer(_s3_bot_username(), CHANNEL)
+        except Exception:
+            return f"<b>• @{BOTUSER} || @{CHANNEL}</b>"
+
     s3_catalog = db["s3_catalog"]
     lzt_orders = db["lzt_orders"]
     _operator_cache = {"data": None, "fetched_at": 0}
@@ -980,9 +997,9 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                     f"📞 <b>Number:</b> <code>{mask_phone(phone_number)}</code>\n"
                     f"🔑 <b>Code:</b> <code>••••</code>"
                     f"</blockquote>"
-                    f"<p><b>• @{BOTUSER} || @{CHANNEL}</b></p>"
+                    f"<p>{_s3_log_footer()}</p>"
                 )
-                kb_pub = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=f"https://t.me/{BOTUSER}?start=s3wa")]])
+                kb_pub = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=f"https://t.me/{_s3_bot_username()}?start=s3wa")]])
                 try: await bot.send_message(SALES, public_log, parse_mode="HTML", reply_markup=kb_pub)
                 except: pass
 
@@ -1935,11 +1952,11 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                 f"🌐 <b>Server:</b> (3)\n"
                 f"🔐 <b>Password:</b> <span class='tg-spoiler'>{password_text}</span>"
                 f"</blockquote>"
-                f"<p><b>• @{BOTUSER} || @{CHANNEL}</b></p>"
+                f"<p>{_s3_log_footer()}</p>"
             )
 
             buy_button = InlineKeyboardMarkup(
-                inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=f"https://t.me/{BOTUSER}?start=s3tg")]]
+                inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=f"https://t.me/{_s3_bot_username()}?start=s3tg")]]
             )
             
             try: 

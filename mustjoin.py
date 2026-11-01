@@ -7,7 +7,7 @@ import os
 from aiogram import types
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from config import MUST_JOIN_CHANNEL, SUPPORT_USERNAME, UPDATES_CHANNEL
+from config import MUST_JOIN_CHANNEL, SALES_LOG_CHANNEL, SUPPORT_USERNAME, UPDATES_CHANNEL
 from db import settings_col
 from rich_messages import premium_button, tg_icon
 
@@ -15,7 +15,11 @@ log = logging.getLogger("tga.mustjoin")
 
 PRIVATE_CHANNEL_ID = int(MUST_JOIN_CHANNEL)
 SECOND_CHANNEL_ID = int(os.getenv("MUST_JOIN_CHANNEL_2", "-1004437680505"))
-PRIVATE_CHANNEL_LINK = os.getenv("MUST_JOIN_LINK", "https://t.me/twalllogs")
+# Default join link follows the same env-backed sales-log channel used
+# everywhere else in the bot (override with MUST_JOIN_LINK when needed).
+PRIVATE_CHANNEL_LINK = os.getenv(
+    "MUST_JOIN_LINK", f"https://t.me/{str(SALES_LOG_CHANNEL).lstrip('@')}"
+)
 
 DEFAULT_FORCE_SUB_CHANNELS = [
     {

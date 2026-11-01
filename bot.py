@@ -80,6 +80,12 @@ from rich_messages import (
     safe_edit_or_send,
     plain_country_label,
 )
+from branding import (
+    bot_deep_link,
+    get_bot_username,
+    log_footer,
+    resolve_bot_username,
+)
 from i18n import LANGUAGES, CURRENCIES, tr, format_balance, language_name
 
 # ================= MongoDB Setup =================
@@ -96,6 +102,9 @@ store_col = db["store_products"]
 s3_catalog = db["server3_catalog"]
 
 # Runtime branding/configuration (usernames are stored without @).
+# The admin sets BOT_USERNAME in env; when it is left empty, main() resolves
+# the live username from Telegram (get_me) via branding.resolve_bot_username
+# and updates this global, so every log message shows the same username.
 BOTUSER = BOT_USERNAME
 SUPPORT = SUPPORT_USERNAME
 USAGE = SALES_LOG_CHANNEL
@@ -464,15 +473,14 @@ async def otp_listener(number_doc, user_id, message_id):
                 f"➕ <b>OTP:</b> <span class='tg-spoiler'>{code}</span> 💬\n"
                 f"➕ <b>Server:</b> (1) 🥂\n"
                 f"➕ <b>Password:</b> <span class='tg-spoiler'>{password_text}</span> 🔐\n\n"
-                f"<b>• @{BOTUSER} || @{CHANNEL}</b>"
-            )
+            ) + log_footer()
 
             buy_button = InlineKeyboardMarkup(
                 inline_keyboard=[
                     [
                         InlineKeyboardButton(
                             text="• Buy Now •",
-                            url=f"https://t.me/{BOTUSER}?start=starting"
+                            url=bot_deep_link("starting")
                         )
                     ]
                 ]
@@ -1863,9 +1871,8 @@ async def srv2_get_otp(cq: CallbackQuery):
             f"➕ <b>Code</b> <span class='tg-spoiler'>{code}</span> 💬\n"
             f"➕ <b>Server:</b> (2) 🥂\n"
             f"➕ <b>Password:</b> <span class='tg-spoiler'>{password}</span> 🔐\n\n"
-            f"<b>• @{BOTUSER} || @{CHANNEL}</b>"
-        )
-        buy_button = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=f"https://t.me/{BOTUSER}?start=starting")]])
+        ) + log_footer()
+        buy_button = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=bot_deep_link("starting"))]])
         try: await bot.send_message(SALES, channel_message, parse_mode="HTML", reply_markup=buy_button)
         except Exception: pass
 
@@ -3543,8 +3550,7 @@ async def execute_buy_product(cq: CallbackQuery):
         f"🛒 <b>Product:</b> {product['name']}\n"
         f"👤 <b>Buyer ID:</b> <code>{masked_user_id}</code>\n"
         f"💰 <b>Price:</b> ₹{price}\n\n"
-        f"<b>• @{BOTUSER} || @{CHANNEL}</b>"
-    )
+    ) + log_footer()
     
     # 4. Private Admin Log (Full Details)
     admin_log = (
@@ -3751,7 +3757,7 @@ async def callback_stats(cq: CallbackQuery):
         f"🆔 <b>User ID:</b> <code>{cq.from_user.id}</code><br><br>"
         f"💰 <b>Your Balance:</b> <code>{format_balance(user)}</code><br><br>"
         f"💱 <b>Currency:</b> {currency_label}{disc_line}</blockquote>"
-        f"<blockquote>{tg_icon()} <b>Bot:</b> @{BOTUSER}<br><br>"
+        f"<blockquote>{tg_icon()} <b>Bot:</b> @{get_bot_username()}<br><br>"
         f"📈 <b>Sales Log:</b> @{SALESLOG}</blockquote>"
     )
 
@@ -3778,7 +3784,7 @@ async def callback_howto(cq: CallbackQuery):
         f"<h2>📖 Help &amp; Official Links</h2>"
         f"<blockquote>🔗 <b>Guides &amp; Updates:</b> @{UPDATES}<br>"
         f"👨‍💻 <b>Official Support:</b> @{SUPPORT}<br>"
-        f"{tg_icon()} <b>Official Bot:</b> @{BOTUSER}</blockquote>"
+        f"{tg_icon()} <b>Official Bot:</b> @{get_bot_username()}</blockquote>"
         "<p>🛟 <i>Feel free to reach out anytime if you need assistance!</i></p>"
     )
     kb = InlineKeyboardBuilder()
@@ -3795,7 +3801,8 @@ async def callback_howto(cq: CallbackQuery):
 async def callback_refer(cq: CallbackQuery):
     user = get_or_create_user(cq.from_user.id, cq.from_user.username)
 
-    bot_username = (await bot.get_me()).username
+    # Admin-set env username wins; otherwise the username resolved from get_me.
+    bot_username = get_bot_username() or (await bot.get_me()).username
     refer_link = f"https://t.me/{bot_username}?start=ref{cq.from_user.id}"
 
     total_referred = users_col.count_documents({"referred_by": cq.from_user.id})
@@ -6799,7 +6806,7 @@ start_auto_sweeper = register_recharge_handlers(
     dp=dp, bot=bot, users_col=users_col, txns_col=db["transactions"],
     crypto_col=crypto_col, settings_col=settings_col, ADMIN_IDS=ADMIN_IDS
 )
-SMM_PUBLIC_LOG = "-1002254383562"  # Apna public log channel ki actual ID daalo
+SMM_PUBLIC_LOG = SALES  # Same sales-log channel ID everywhere (env-backed)
 
 smm_background_task, smm_send_menu = register_smm_handlers(
     dp=dp, bot=bot, db=db, users_col=users_col,
@@ -6886,8 +6893,18 @@ async def _start_health_server():
 
 # ===== Bot Runner =====
 async def main():
-    global BOT_STARTED_AT, SMM_BACKGROUND_TASK
+    global BOT_STARTED_AT, SMM_BACKGROUND_TASK, BOTUSER
     from aiogram.types import BotCommand, BotCommandScopeChat
+
+    # Resolve the bot username once at startup: the admin-set BOT_USERNAME env
+    # wins; otherwise the live username is fetched from Telegram (get_me) and
+    # cached in branding so every log message uses the same username.
+    resolved_username = await resolve_bot_username(bot)
+    if resolved_username:
+        BOTUSER = resolved_username
+        print(f"Bot username in logs: @{BOTUSER}")
+    else:
+        print("BOT_USERNAME is not set and get_me did not return a username yet.")
 
     BOT_STARTED_AT = datetime.now(timezone.utc)
     health_runner = await _start_health_server()
