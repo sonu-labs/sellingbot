@@ -34,8 +34,26 @@ PLATFORM_PRESETS = (
     {"slug": "telegram", "name": "Telegram", "emoji": "✈️"},
     {"slug": "instagram", "name": "Instagram", "emoji": "📸"},
 )
-BOT_USERNAME = os.getenv("SMM_BOT_USERNAME", os.getenv("BOT_USERNAME", "TGAStoreAPIBot")).lstrip("@")
-UPDATES_CHANNEL = os.getenv("UPDATES_CHANNEL", "TGAForu").lstrip("@")
+BOT_USERNAME = os.getenv("SMM_BOT_USERNAME", os.getenv("BOT_USERNAME", "")).lstrip("@")
+UPDATES_CHANNEL = os.getenv("UPDATES_CHANNEL", "").lstrip("@")
+
+
+def _smm_bot_username() -> str:
+    """Admin-set env username; otherwise the get_me-resolved runtime username."""
+    try:
+        from branding import get_bot_username
+        return get_bot_username() or BOT_USERNAME
+    except Exception:
+        return BOT_USERNAME
+
+
+def _smm_log_footer() -> str:
+    """Premium footer for public SMM log posts (same everywhere in the bot)."""
+    try:
+        from branding import log_footer
+        return log_footer(_smm_bot_username(), UPDATES_CHANNEL)
+    except Exception:
+        return f"<b>• @{BOT_USERNAME} || @{UPDATES_CHANNEL}</b>"
 
 CHECK_EVERY_SECONDS = 60
 NOTIFY_BACKFILL_HOURS = 72
@@ -471,7 +489,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         kb = None
         if with_order_button:
             builder = InlineKeyboardBuilder()
-            builder.button(text="• Buy Now •", url=f"https://t.me/{BOT_USERNAME}?start=smm")
+            builder.button(text="• Buy Now •", url=f"https://t.me/{_smm_bot_username()}?start=smm")
             kb = builder.as_markup()
         try:
             await bot.send_message(public_log_id, text, parse_mode="HTML", reply_markup=kb)
@@ -1288,7 +1306,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 f"💵 <b>Price:</b> <code>₹{price:.2f}</code>\n"
                 f"🔗 <b>Link:</b> {h(public_link_label(platform.get('name')))}"
                 f"</blockquote>"
-                f"<p><b>• @{BOT_USERNAME} || @{UPDATES_CHANNEL}</b></p>"
+                f"<p>{_smm_log_footer()}</p>"
             )
         finally:
             _placing_users.discard(uid)

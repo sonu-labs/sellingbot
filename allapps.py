@@ -24,9 +24,27 @@ try:
 except Exception:
     SALES_LOG_ID = os.getenv("SALES_LOG_ID", "-1002254383562")
     ADMIN_LOG_ID = os.getenv("ADMIN_LOG_ID", "-1003441797589")
-    BOT_USERNAME = os.getenv("BOT_USERNAME", "TGAStoreAPIBot").lstrip("@")
+    BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
     UPDATES_CHANNEL = os.getenv("UPDATES_CHANNEL", "TGAForu").lstrip("@")
     USD_TO_INR = float(os.getenv("USD_TO_INR", "100"))
+
+
+def _brand_bot_username() -> str:
+    """Admin-set env username; otherwise the get_me-resolved runtime username."""
+    try:
+        from branding import get_bot_username
+        return get_bot_username() or BOT_USERNAME
+    except Exception:
+        return BOT_USERNAME
+
+
+def _brand_log_footer(bot_uname: str = "") -> str:
+    """Premium footer for sales-log posts (same branding across the bot)."""
+    try:
+        from branding import log_footer
+        return log_footer(bot_uname or None, UPDATES_CHANNEL)
+    except Exception:
+        return f"<b>• @{escape(bot_uname or BOT_USERNAME)} || @{escape(UPDATES_CHANNEL)}</b>"
 import provider
 import i18n as _i18n
 from rich_messages import (
@@ -1690,7 +1708,9 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             u = await dbq(users_col.find_one, {"_id": task["user_id"]}) or {}
             uname = u.get("username") or f"User_{task['user_id']}"
             me = await bot.get_me()
-            bot_uname = getattr(me, "username", None) or BOT_USERNAME
+            # Admin-set env username (or the startup-resolved one) wins; the
+            # live get_me username is the last-resort fallback.
+            bot_uname = _brand_bot_username() or getattr(me, "username", None) or BOT_USERNAME
             sales_kb = InlineKeyboardMarkup(inline_keyboard=[[btn(
                 "🛒 Buy Now",
                 url=f"https://t.me/{bot_uname}?start=buy_s3_{task['sid']}_{task['country_id']}",
@@ -1708,7 +1728,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 "🌐 <b>Server:</b> <code>All Apps</code><br>"
                 f"💰 <b>Price:</b> <code>{_fmt(task['price'])}</code>"
                 "</blockquote>"
-                f"<p><b>• @{escape(bot_uname)} || @{escape(UPDATES_CHANNEL)}</b></p>"
+                f"<p>{_brand_log_footer(bot_uname)}</p>"
             )
             await bot.send_message(SALES_CHANNEL, premiumize_text(sales_text),
                                    reply_markup=sales_kb, parse_mode="HTML")

@@ -46,7 +46,10 @@ TGPVA_API_KEY = _getenv("TGPVA_API_KEY")
 # every module uses this same 100 rate for prices, balances and deposits).
 USD_TO_INR = 100.0
 
-BOT_USERNAME = _getenv("BOT_USERNAME", "TGAStoreAPIBot").lstrip("@")
+# Optional: admin sets the public bot username here (without @). When left
+# empty, the running username is resolved from Telegram (get_me) at startup —
+# see branding.resolve_bot_username — and used in every log message.
+BOT_USERNAME = _getenv("BOT_USERNAME", "").lstrip("@")
 SUPPORT_USERNAME = _getenv("SUPPORT_USERNAME", "OfcCuteSmile").lstrip("@")
 UPDATES_CHANNEL = _getenv("UPDATES_CHANNEL", "TGAForu").lstrip("@")
 SALES_LOG_CHANNEL = _getenv("SALES_LOG_CHANNEL", "twalllogs").lstrip("@")

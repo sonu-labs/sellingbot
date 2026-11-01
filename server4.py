@@ -32,9 +32,27 @@ try:
 except Exception:
     SALES_CHANNEL = os.getenv("SALES_LOG_ID", "-1002254383562")
     ADMIN_LOG_CHANNEL = os.getenv("ADMIN_LOG_ID", "-1003441797589")
-    BOT_USERNAME = os.getenv("BOT_USERNAME", "TGAStoreAPIBot").lstrip("@")
+    BOT_USERNAME = os.getenv("BOT_USERNAME", "").lstrip("@")
     UPDATES_CHANNEL = os.getenv("UPDATES_CHANNEL", "TGAForu").lstrip("@")
     USD_TO_INR = float(os.getenv("USD_TO_INR", "100"))
+
+
+def _brand_bot_username() -> str:
+    """Admin-set env username; otherwise the get_me-resolved runtime username."""
+    try:
+        from branding import get_bot_username
+        return get_bot_username() or BOT_USERNAME
+    except Exception:
+        return BOT_USERNAME
+
+
+def _brand_log_footer(bot_uname: str = "") -> str:
+    """Premium footer for sales-log posts (same branding across the bot)."""
+    try:
+        from branding import log_footer
+        return log_footer(bot_uname or None, UPDATES_CHANNEL)
+    except Exception:
+        return f"<b>• @{escape(bot_uname or BOT_USERNAME)} || @{escape(UPDATES_CHANNEL)}</b>"
 import provider
 import i18n as _i18n
 from rich_messages import (
@@ -1710,10 +1728,14 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
         try:
             u = await dbq(users_col.find_one, {"_id": task["user_id"]}) or {}
             uname = u.get("username") or f"User_{task['user_id']}"
-            try:
-                me_username = (await bot.get_me()).username or BOT_USERNAME
-            except Exception:
-                me_username = BOT_USERNAME
+            # Admin-set env username (or the startup-resolved one) wins; the
+            # live get_me username is the last-resort fallback.
+            me_username = _brand_bot_username()
+            if not me_username:
+                try:
+                    me_username = (await bot.get_me()).username or BOT_USERNAME
+                except Exception:
+                    me_username = BOT_USERNAME
             sales_kb = InlineKeyboardMarkup(inline_keyboard=[
                 [btn(
                     f"🛒 Buy {task['country']} Now",

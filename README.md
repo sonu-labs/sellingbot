@@ -6,7 +6,7 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 
 - **Native Telegram Rich Messages** (Bot API 10.3) for text, edits and media blocks, with automatic classic fallback
 - **Premium custom emoji only** in message text, media captions and buttons, loaded from the bundled `EMOJI_IDS` packs — emojis without a Premium ID (flags, etc.) are automatically replaced with a Premium fallback, and callback toasts (which cannot carry custom emoji) are shown without emoji. The one exception is **country lists**: country buttons are plain country names with no per-country Premium icon (every other button keeps its Premium icon)
-- Official bot username: **@TGAStoreAPIBot**
+- Bot username is admin-configurable: set `BOT_USERNAME` in the env and it appears in every log message/footer; leave it empty and the bot automatically resolves its own username from Telegram (`get_me`) at startup. Channel usernames also come from the same env vars (`UPDATES_CHANNEL`, `SALES_LOG_CHANNEL`) everywhere. Log-channel posts use Premium custom emoji (including the branded footer)
 - **$1 = ₹100** everywhere: Server 2 / Server 3 prices, wallet USD display, display-currency conversion and USDT/crypto deposits all use the same 100 rate
 - **Referral Commission** (not a deposit commission): when a referred user deposits, the *referrer* earns the admin-set `refer_commission_percent` % of that deposit; the depositor receives only their own deposit. Set it from **Admin → Refer & Commission** or `/setrefercomm <percent>`
 - English, Russian, Arabic (Saudi Arabia), Chinese and Indonesian onboarding

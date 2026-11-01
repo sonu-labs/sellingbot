@@ -17,6 +17,12 @@ USD_RATE = 100.0  # $1 = ₹100 everywhere. Balance is stored in INR.
 TG_EMOJI = '<tg-emoji emoji-id="5866355487255039002">✈️</tg-emoji>'
 WA_EMOJI = '<tg-emoji emoji-id="5935973359480213803">💬</tg-emoji>'
 API_EMOJI = '<tg-emoji emoji-id="4994749624662098557">📚</tg-emoji>'
+# Dashboard tagline icon: the 🚀 rendered as a Premium custom emoji (AdaptiveStatus pack).
+ROCKET_EMOJI = '<tg-emoji emoji-id="5316571734604790521">🚀</tg-emoji>'
+# Owner-requested dashboard tagline shown right under the welcome greeting.
+FAST_BUYING_TAGLINE = (
+    f"<p>{ROCKET_EMOJI} <b>𝖤𝗇𝗃𝗈𝗒 𝖥𝖺𝗌𝗍 𝖠𝖼𝖼𝗈𝗎𝗇𝗍 𝖻𝗎𝗒𝗂𝗇𝗀 𝖤𝗑𝗉𝖾𝗋𝗂𝖾𝗇𝖼𝖾 !!</b></p>"
+)
 
 TEXT = {
     "en": {
@@ -35,6 +41,7 @@ TEXT = {
         "welcome": (
             f"<h2>{TG_EMOJI} TGA Store | API</h2>"
             "<blockquote>👋 <b>Welcome, {name}!</b></blockquote>"
+            f"{FAST_BUYING_TAGLINE}"
             "<blockquote>📛 <b>User ID:</b> <code>{user_id}</code><br>"
             "💰 <b>Wallet Balance:</b> <code>{balance}</code></blockquote>"
             "<p>✨ <i>Select a service below to get started:</i></p>"
@@ -98,6 +105,7 @@ TEXT = {
         "welcome": (
             f"<h2>{TG_EMOJI} TGA Store | API</h2>"
             "<blockquote>👋 <b>Добро пожаловать, {name}!</b></blockquote>"
+            f"{FAST_BUYING_TAGLINE}"
             "<blockquote>📛 <b>Ваш ID:</b> <code>{user_id}</code><br>"
             "💰 <b>Баланс:</b> <code>{balance}</code></blockquote>"
             "<p>✨ <i>Выберите нужную услугу ниже:</i></p>"
@@ -157,6 +165,7 @@ TEXT = {
         "welcome": (
             f"<h2>{TG_EMOJI} TGA Store | API</h2>"
             "<blockquote>👋 <b>مرحبًا، {name}!</b></blockquote>"
+            f"{FAST_BUYING_TAGLINE}"
             "<blockquote>📛 <b>معرفك:</b> <code>{user_id}</code><br>"
             "💰 <b>الرصيد:</b> <code>{balance}</code></blockquote>"
             "<p>✨ <i>اختر خدمة من القائمة أدناه:</i></p>"
@@ -216,6 +225,7 @@ TEXT = {
         "welcome": (
             f"<h2>{TG_EMOJI} TGA Store | API</h2>"
             "<blockquote>👋 <b>欢迎，{name}！</b></blockquote>"
+            f"{FAST_BUYING_TAGLINE}"
             "<blockquote>📛 <b>用户 ID：</b><code>{user_id}</code><br>"
             "💰 <b>钱包余额：</b><code>{balance}</code></blockquote>"
             "<p>✨ <i>请在下方选择需要的服务：</i></p>"
@@ -275,6 +285,7 @@ TEXT = {
         "welcome": (
             f"<h2>{TG_EMOJI} TGA Store | API</h2>"
             "<blockquote>👋 <b>Selamat datang, {name}!</b></blockquote>"
+            f"{FAST_BUYING_TAGLINE}"
             "<blockquote>📛 <b>ID Anda:</b> <code>{user_id}</code><br>"
             "💰 <b>Saldo Dompet:</b> <code>{balance}</code></blockquote>"
             "<p>✨ <i>Pilih layanan di bawah untuk memulai:</i></p>"

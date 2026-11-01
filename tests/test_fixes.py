@@ -126,7 +126,30 @@ class BrandingAndCommissionTests(unittest.TestCase):
     def test_official_bot_username_only(self):
         for path in PY_FILES:
             self.assertNotIn("TGAStore1Bot", path.read_text(encoding="utf-8"), path.name)
-        self.assertIn("TGAStoreAPIBot", source("config.py"))
+
+    def test_bot_username_env_optional_with_get_me_fallback(self):
+        config_src = source("config.py")
+        # The admin sets BOT_USERNAME in env; there is no hard-coded default
+        # username anymore — an empty env value falls back to the live get_me
+        # username resolved at startup (see branding.py).
+        self.assertIn('BOT_USERNAME = _getenv("BOT_USERNAME", "")', config_src)
+        branding_src = source("branding.py")
+        self.assertIn("def get_bot_username", branding_src)
+        self.assertIn("resolve_bot_username", branding_src)
+        self.assertIn("get_me", branding_src)
+        # Shared premium footer used by all log-channel posts.
+        self.assertIn("def log_footer", branding_src)
+        for name in ("bot.py", "server3.py", "smm.py", "allapps.py", "server4.py"):
+            self.assertIn("branding", source(name), name)
+
+    def test_dashboard_fast_buying_tagline_with_premium_rocket(self):
+        tagline = "𝖤𝗇𝗃𝗈𝗒 𝖥𝖺𝗌𝗍 𝖠𝖼𝖼𝗈𝗎𝗇𝗍 𝖻𝗎𝗒𝗂𝗇𝗀 𝖤𝗑𝗉𝖾𝗋𝗂𝖾𝗇𝖼𝖾 !!"
+        for language in ("en", "ru", "ar", "zh", "id"):
+            welcome = TEXT[language]["welcome"]
+            self.assertIn(tagline, welcome, language)
+            # The rocket in the tagline must be a Premium custom emoji, not a
+            # normal Unicode one.
+            self.assertIn('<tg-emoji emoji-id="5316571734604790521">🚀</tg-emoji>', welcome, language)
 
     def test_no_deposit_commission_label(self):
         for name in ("bot.py", "recharge_flow.py"):
