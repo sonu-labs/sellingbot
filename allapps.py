@@ -20,6 +20,11 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 try:
+    from bson import ObjectId
+except Exception:  # pragma: no cover - bson always ships with pymongo
+    ObjectId = None
+
+try:
     from config import ADMIN_LOG_ID, BOT_USERNAME, SALES_LOG_ID, UPDATES_CHANNEL, USD_TO_INR
 except Exception:
     SALES_LOG_ID = os.getenv("SALES_LOG_ID", "-1002254383562")
@@ -266,7 +271,7 @@ CUSTOM_FLAG_NAME_ALIASES = {
     "wales": "🏴\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f",
 }
 
-# Home-screen popular app icons
+# Home-screen popular app icons (owner supplied Premium IDs)
 APP_CUSTOM_EMOJI_IDS = {
     "telegram": TELEGRAM_EMOJI_ID,
     "whatsapp": WHATSAPP_EMOJI_ID,
@@ -274,8 +279,20 @@ APP_CUSTOM_EMOJI_IDS = {
     "instagram": "5348533850429470257",
     "chatgpt / openai": "5796185041717433060",
     "twitter / x": "4997271698177787448",
-    "facebook": "5393310276059678201",
     "tiktok": "5397672154651181662",
+    "facebook": "5933728045067145810",
+    "amazon": "5877216935560613534",
+    "discord": "5935845927800551672",
+    "netflix": "5877576553172308576",
+    "snapchat": "5359441366554255082",
+    "microsoft": "5812213339975060848",
+    "apple": "4988036964440606257",
+    "uber": "5298715455316303708",
+    "paypal": "5352652333224310553",
+    "spotify": "5868508172108435919",
+    "steam": "5373144051690258848",
+    "reddit": "5330321861949539755",
+    "tinder": "5174973624997642929",
 }
 OTHER_APP_CUSTOM_EMOJI_ID = "5409119256107297715"
 
@@ -290,12 +307,26 @@ def app_custom_emoji_id(label: str) -> str:
         "gmail": "google / gmail",
         "google": "google / gmail",
         "chatgpt openai": "chatgpt / openai",
-        "chatgpt": "chatgpt / gmail" if False else "chatgpt / openai",
+        "chatgpt": "chatgpt / openai",
         "openai": "chatgpt / openai",
         "twitter x": "twitter / x",
         "twitter": "twitter / x",
         "x": "twitter / x",
         "wa": "whatsapp",
+        "fb": "facebook",
+        "meta": "facebook",
+        "amazon web services": "amazon",
+        "aws": "amazon",
+        "ms": "microsoft",
+        "microsoft outlook": "microsoft",
+        "outlook": "microsoft",
+        "hotmail": "microsoft",
+        "apple id": "apple",
+        "icloud": "apple",
+        "uber eats": "uber",
+        "spotify premium": "spotify",
+        "steam guard": "steam",
+        "reddit inc": "reddit",
     }
     return APP_CUSTOM_EMOJI_IDS.get(aliases.get(key, key), OTHER_APP_CUSTOM_EMOJI_ID)
 
@@ -1082,11 +1113,256 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             if page < pages - 1:
                 nav.append(btn("Next ▶️", f"s3pg:{page + 1}"))
             kb.row(*nav)
-        kb.row(btn(f"🔎 Search ({len(cat):,})", "s3q"), btn("⬅️ Back", "back_main"))
+        kb.row(btn(f"🔎 Search ({len(cat):,})", "s3q"), btn("📦 My Orders", "s3h:0"))
+        kb.row(btn("⬅️ Back", "back_main"))
         await edit(target, text, kb.as_markup())
 
     async def render_root(target):
         await render_service_page(target, 0)
+
+    # ---------- my orders / history ----------
+    ORDER_FILTER = {"$or": [{"server": "Server 3"}, {"server": 3}]}
+
+    def order_status_label(order, active=False):
+        if active:
+            return "🟢 Active session"
+        status = str(order.get("status") or "").lower()
+        return {
+            "purchased": "✅ Delivered",
+            "completed": "✅ Delivered",
+            "waiting": "⏳ Waiting OTP",
+            "active": "🟢 Active session",
+            "cancelled": "♻️ Refunded",
+            "refunded": "♻️ Refunded",
+        }.get(status, status.capitalize() or "—")
+
+    def history_query(query, page=0, per_page=8, sort_field="created_at"):
+        """Newest-first page of ``query`` (Mongo cursor or plain list)."""
+        def _run():
+            try:
+                return list(orders_col.find(query).sort(sort_field, -1)
+                            .skip(page * per_page).limit(per_page + 1))
+            except (AttributeError, TypeError):
+                docs = list(orders_col.find(query))
+                docs.sort(key=lambda d: str(d.get(sort_field) or d.get("date") or ""), reverse=True)
+                return docs[page * per_page: page * per_page + per_page + 1]
+        return _run
+
+    async def fetch_history(uid, page=0, per_page=8):
+        """Purchases + live sessions of this user, newest first."""
+        orders = []
+        try:
+            q = {"user_id": uid, **ORDER_FILTER}
+            orders = await dbq(history_query(q, page, per_page))
+        except Exception as e:
+            print(f"[server3] history read failed: {e!r}")
+        active = []
+        if page == 0:
+            try:
+                active = await dbq(lambda: list(tasks_col.find({"user_id": uid, "status": "active"})))
+            except Exception:
+                active = []
+        return orders, active
+
+    def history_rows(orders, active, page, has_next):
+        rows = []
+        for t in active[:3]:
+            rows.append([btn(
+                f"🟢 {str(t.get('service') or 'Session')[:16]} · {t.get('phone', '')} · waiting OTP",
+                f"s3t:{t.get('activation_id')}", style="success",
+            )])
+        for o in orders[:8]:
+            if o.get("_id") is None:
+                continue  # legacy row without an id cannot be opened
+            number = str(o.get("number") or "")
+            label = f"{str(o.get('service') or o.get('country') or 'Order')[:14]} · {number or '—'}"
+            status = order_status_label(o)
+            rows.append([btn(f"{label} · {status[:16]}", f"s3hd:{o.get('_id')}")])
+        nav = []
+        if page > 0:
+            nav.append(btn("◀️ Prev", f"s3h:{page - 1}"))
+        if has_next:
+            nav.append(btn("Next ▶️", f"s3h:{page + 1}"))
+        if nav:
+            rows.append(nav)
+        rows.append([btn("📲 Buy OTPs", "s3_user_root"), btn("⬅️ Back", "back_main")])
+        return rows
+
+    async def render_history(call: CallbackQuery, page=0):
+        uid = call.from_user.id
+        orders, active = await fetch_history(uid, page)
+        has_next = len(orders) > 8
+        if not orders and not active:
+            return await edit(
+                call,
+                "<h2>📦 My OTP Orders</h2>"
+                "<blockquote>No orders yet.<br>Buy an OTP from <b>Buy OTPs</b> and it will appear here "
+                "with its number, live OTP and refund status.</blockquote>",
+                InlineKeyboardMarkup(inline_keyboard=[[btn("📲 Buy OTPs", "s3_user_root")]]),
+            )
+        text = (
+            "<h2>📦 My OTP Orders</h2>"
+            "<blockquote>"
+            f"🟢 <b>Active sessions:</b> <code>{len(active)}</code> · "
+            f"📄 <b>Page:</b> <code>{page + 1}</code><br>"
+            "Tap an order to view its number, receive the OTP again (while the provider session is "
+            "still open) or check the refund status."
+            "</blockquote>"
+        )
+        await edit(call, text, InlineKeyboardMarkup(inline_keyboard=history_rows(orders, active, page, has_next)))
+
+    @scb(F.data.startswith("s3h:"))
+    async def history_cb(call: CallbackQuery):
+        raw_page = call.data.split(":", 1)[1] if ":" in call.data else "0"
+        try:
+            page = max(0, int(raw_page))
+        except (TypeError, ValueError):
+            page = 0
+        await call.answer()
+        await render_history(call, page)
+
+    @scb(F.data.startswith("s3t:"))
+    async def active_session_cb(call: CallbackQuery):
+        """Open a live OTP session that is still active for this user."""
+        act = call.data.split(":", 1)[1]
+        task = await dbq(tasks_col.find_one, {"activation_id": act, "status": "active"})
+        if not task or task.get("user_id") != call.from_user.id:
+            return await call.answer("This session already finished — open My Orders instead.", show_alert=True)
+        await call.answer()
+        # Re-attach the order screen to this message so the worker edits it live.
+        task = {**task, "chat_id": call.message.chat.id, "msg_id": call.message.message_id}
+        await dbq(tasks_col.update_one, {"activation_id": act, "status": "active"},
+                  {"$set": {"chat_id": task["chat_id"], "msg_id": task["msg_id"]}})
+        text, kb = wait_view(task, max(0, time.time() - float(task.get("timestamp") or time.time())))
+        await edit(call, text, kb)
+
+    def order_id_candidates(oid):
+        """Order ids are ObjectIds in production and ints/strings in tests/exports."""
+        candidates = []
+        if ObjectId is not None:
+            try:
+                candidates.append(ObjectId(str(oid)))
+            except Exception:
+                pass
+        raw = str(oid)
+        candidates.append(raw)
+        if raw.lstrip("-").isdigit():
+            candidates.append(int(raw))
+        return candidates
+
+    async def _load_order(oid, uid):
+        for candidate in order_id_candidates(oid):
+            try:
+                doc = await dbq(orders_col.find_one, {"_id": candidate})
+            except Exception:
+                continue
+            if doc and str(doc.get("user_id")) == str(uid):
+                return doc
+        return None
+
+    def order_detail_kb(order, active_task=None):
+        rows = []
+        otp = str(order.get("otp") or "").strip()
+        if otp:
+            rows.append([btn("📋 Copy OTP", copy_text=CopyTextButton(text=otp[:256]))])
+        if order.get("activation_id") and str(order.get("status") or "").lower() not in ("cancelled", "refunded"):
+            rows.append([btn("📩 Get OTP Again", f"s3hr:{order.get('_id')}", style="success")])
+        number = str(order.get("number") or "").strip()
+        if number:
+            rows.append([btn("📋 Copy Number", copy_text=CopyTextButton(text=f"+{number.lstrip('+')}"))])
+        if active_task:
+            rows.append([btn("🛑 Cancel & Refund", f"s3x:{active_task.get('activation_id')}")])
+        rows.append([btn("◀️ My Orders", "s3h:0")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def render_order_detail(call: CallbackQuery, oid):
+        order = await _load_order(oid, call.from_user.id)
+        if not order:
+            return await call.answer("Order not found.", show_alert=True)
+        active_task = None
+        if order.get("activation_id"):
+            try:
+                active_task = await dbq(tasks_col.find_one, {"activation_id": order["activation_id"], "status": "active"})
+            except Exception:
+                active_task = None
+        otp = str(order.get("otp") or "").strip()
+        number = str(order.get("number") or "").strip()
+        created = order.get("date") or order.get("created_at")
+        date_txt = created.strftime("%d %b %Y, %H:%M UTC") if hasattr(created, "strftime") else "—"
+        price = float(order.get("price") or 0.0)
+        text = (
+            "<h2>📦 Order Details</h2>"
+            "<blockquote>"
+            f"📲 <b>App:</b> {escape(str(order.get('service') or '—'))}<br>"
+            f"🌍 <b>Country:</b> {escape(str(order.get('country') or '—'))}<br>"
+            f"📞 <b>Number:</b> <code>+{number.lstrip('+') if number else '—'}</code><br>"
+            f"💵 <b>Price:</b> <code>{_fmt(price)}</code><br>"
+            f"📌 <b>Status:</b> {order_status_label(order, bool(active_task))}<br>"
+            f"🕒 <b>Date:</b> {date_txt}"
+            "</blockquote>"
+        )
+        if otp:
+            text += f"<blockquote>🔑 <b>OTP Code:</b> <code>{escape(otp)}</code></blockquote>"
+        elif active_task:
+            text += ("<blockquote>⏳ <b>Live session is open</b> — tap <b>Get OTP Again</b> to fetch the "
+                     "latest code from the provider.</blockquote>")
+        else:
+            text += ("<blockquote>ℹ️ No OTP stored for this order. If the provider session is still "
+                     "open, <b>Get OTP Again</b> will fetch it.</blockquote>")
+        await edit(call, text, order_detail_kb(order, active_task))
+
+    @scb(F.data.startswith("s3hd:"))
+    async def history_detail_cb(call: CallbackQuery):
+        await call.answer()
+        await render_order_detail(call, call.data.split(":")[1])
+
+    @scb(F.data.startswith("s3hr:"))
+    async def history_receive_otp(call: CallbackQuery):
+        """Re-receive the OTP straight from the number's provider session."""
+        order = await _load_order(call.data.split(":")[1], call.from_user.id)
+        if not order:
+            return await call.answer("Order not found.", show_alert=True)
+        act = str(order.get("activation_id") or "").strip()
+        if not act:
+            return await call.answer("This order has no provider session to re-check.", show_alert=True)
+        await call.answer("📩 Checking provider…")
+        try:
+            state, val = await client.get_status(act)
+        except Exception as e:
+            print(f"[server3] history otp error: {e!r}")
+            return await call.answer("⚠️ Provider is busy right now. Please retry in a moment.", show_alert=True)
+        if state == "otp" and val:
+            await dbq(orders_col.update_one, {"_id": order["_id"]}, {"$set": {"otp": str(val), "status": "purchased"}})
+            try:  # best effort: the order row above is the source of truth
+                await dbq(tasks_col.update_many, {"activation_id": act, "status": "active"},
+                          {"$set": {"status": "completed", "otp": str(val)}})
+            except Exception:
+                pass
+            order = await _load_order(order["_id"], call.from_user.id) or order
+            try:
+                await bot.send_message(
+                    call.from_user.id,
+                    premiumize_text(
+                        "<h2>✅ OTP Received</h2>"
+                        "<blockquote>"
+                        f"📞 <b>Number:</b> <code>+{str(order.get('number') or '').lstrip('+')}</code><br>"
+                        f"🔑 <b>OTP Code:</b> <code>{escape(str(val))}</code>"
+                        "</blockquote>"
+                    ),
+                    parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [btn("📋 Copy OTP", copy_text=CopyTextButton(text=str(val)[:256]))],
+                    ]),
+                )
+            except Exception:
+                pass
+            return await render_order_detail(call, str(order["_id"]))
+        if state == "cancelled":
+            await dbq(orders_col.update_one, {"_id": order["_id"]},
+                      {"$set": {"status": "cancelled"}})
+            return await call.answer("❌ The provider closed this session without an OTP.", show_alert=True)
+        return await call.answer("⏳ No OTP yet — the provider session is still open. Try again shortly.",
+                                 show_alert=True)
 
     async def open_service_direct(msg: Message, wanted: str):
         if is_maintenance_active():
@@ -1272,10 +1548,14 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             return await render_root(target)
         svc_title = entry_name(svc, sid)
         title = escape(svc_title)
-        if full and fast and not _cache_fresh(_s3_offer_cache.get((sid, True)), RATE_CACHE_TTL) \
-                and not client.has_cached(f"offers:{sid}:1"):
+        loading_all = False
+        # "All Countries" must never block on a ~200-country provider scan.
+        # When the full snapshot is not cached yet, show the priority countries
+        # immediately and warm the complete list in the background.
+        if full and not _cache_fresh(_s3_offer_cache.get((sid, True)), RATE_CACHE_TTL):
             spawn(_warm_full(sid))
             full = False
+            loading_all = True
         try:
             if query:
                 rows = await asyncio.wait_for(country_rows_query(sid, query), 20)
@@ -1284,11 +1564,21 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                     await edit(target, f"<h2>⏳ {title}</h2><blockquote>Loading live countries &amp; rates…</blockquote>")
                 rows = await asyncio.wait_for(country_rows(sid, full=full), 25)
         except (ProviderUnavailable, asyncio.TimeoutError):
-            return await edit(target, BUSY_TXT, busy_kb(f"s3r:{sid}", "s3_user_root"))
+            # Never dead-end on "Route Busy": fall back to whatever snapshot is
+            # known so the user can always keep browsing.
+            try:
+                rows = await asyncio.wait_for(country_rows(sid, full=False), 12)
+            except Exception:
+                rows = []
+            if not rows:
+                return await edit(target, BUSY_TXT, busy_kb(f"s3r:{sid}", "s3_user_root"))
         if not rows:
             rows_kb = []
             if query:
                 rows_kb.append([btn("🔎 Search Again", f"s3cq:{sid}")])
+            else:
+                # The full list may still be warming up — keep a retry path.
+                rows_kb.append([btn("🌍 All Countries", f"s3a:{sid}:0")])
             rows_kb.append([btn("⬅️ Back", f"s3s:{sid}:0" if query else "s3_user_root")])
             empty_msg = "No matching country in stock." if query else "No countries currently have live stock."
             return await edit(
@@ -1300,9 +1590,15 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
         page = max(0, min(page, pages - 1))
         chunk = rows[:COUNTRIES_PER_PAGE] if query else rows[page * COUNTRIES_PER_PAGE:(page + 1) * COUNTRIES_PER_PAGE]
         extra_note = TELEGRAM_SERVICE_NOTE if norm(svc_title) == "telegram" else ""
+        loading_note = (
+            "<blockquote>⏳ <b>Full country list is loading…</b><br>"
+            "Top regions are shown now — tap <b>All Countries</b> again in a few seconds for the complete list.</blockquote>"
+            if loading_all else ""
+        )
         text = (
             f"<h2>📲 {title} — Select Country</h2>"
             f"{extra_note}"
+            f"{loading_note}"
             f"<blockquote>🌍 <b>In Stock:</b> <code>{len(rows)} Countries</code> · <b>Page:</b> <code>{page + 1}/{pages}</code></blockquote>"
         )
         pfx = "s3a" if full else "s3s"
@@ -1681,6 +1977,10 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             "user_id": task["user_id"], "number": task["phone"], "service": task["service"],
             "country": task["country"], "price": task["price"], "cost_inr": task.get("cost_inr"),
             "otp": otp, "server": "Server 3", "status": "purchased",
+            # Keep the provider activation so My Orders can re-fetch the OTP
+            # from the number's session later (multiple codes per number).
+            "activation_id": task.get("activation_id"),
+            "operator": task.get("operator"), "sid": task.get("sid"), "country_id": task.get("country_id"),
             "date": now_utc, "created_at": now_utc,
         })
         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -1892,3 +2192,4 @@ async def send_s3_operator_menu_direct(target_msg: Message, service: str, countr
         f"<blockquote>🌍 <b>Country:</b> {flag_for(names[cid])} {escape(names[cid])}</blockquote>",
         reply_markup=kb,
     )
+

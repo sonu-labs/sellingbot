@@ -1,5 +1,6 @@
 import secrets
 import string
+import time
 import logging
 import bcrypt
 from bson import ObjectId
@@ -13,6 +14,7 @@ from typing import Callable, Dict, Any, Awaitable
 from aiogram.types import TelegramObject
 import html
 from html import escape
+from typing import Any
 from bson import ObjectId
 from aiogram.types import CopyTextButton
 from telethon.tl.functions.account import GetAuthorizationsRequest, ResetAuthorizationRequest
@@ -117,6 +119,48 @@ ADMINLOG = ADMIN_LOG_ID
 logger = logging.getLogger("sellingbot")
 BOT_STARTED_AT = datetime.now(timezone.utc)
 SMM_BACKGROUND_TASK = None
+
+
+# ================= Hot-path settings cache =================
+# pymongo is synchronous, so every settings read blocks the whole event loop.
+# A few tiny TTL caches keep menus/buttons instant without making admin
+# changes feel stale (they land within a couple of seconds).
+_CACHE_TTL = float(os.getenv("SETTINGS_CACHE_TTL", "3"))
+_cache_store: dict[str, tuple[float, Any]] = {}
+
+
+def cached_value(key: str, loader, ttl: float = None):
+    """Return a short-lived cached value, loading it only when stale."""
+    now = time.time()
+    entry = _cache_store.get(key)
+    if entry is not None and now - entry[0] < (ttl if ttl is not None else _CACHE_TTL):
+        return entry[1]
+    try:
+        value = loader()
+    except Exception:
+        return entry[1] if entry is not None else {}
+    _cache_store[key] = (now, value)
+    return value
+
+
+def invalidate_cache(*keys: str) -> None:
+    """Drop cached settings (any key, or everything when nothing is passed)."""
+    if not keys:
+        _cache_store.clear()
+        return
+    for key in keys:
+        _cache_store.pop(key, None)
+
+
+def server_config() -> dict:
+    """Cached ``settings['server_config']`` — read on almost every callback."""
+    return cached_value("server_config", lambda: settings_col.find_one({"_id": "server_config"}) or {})
+
+
+def bot_features() -> dict:
+    """Cached ``settings['bot_features']`` (menu/service switches)."""
+    return cached_value("bot_features_raw", lambda: settings_col.find_one({"_id": "bot_features"}) or {})
+
 # ================= STORE DATABASE & FSM =================
 class StoreAdmin(StatesGroup):
     waiting_category = State()
@@ -142,8 +186,10 @@ class FeatureGateMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         if isinstance(event, CallbackQuery):
             callback = event.data or ""
-            doc = settings_col.find_one({"_id": "bot_features"}) or {}
-            srv = settings_col.find_one({"_id": "server_config"}) or {}
+            # Cached (a few seconds) — a sync Mongo read here would block the
+            # event loop for every single button press.
+            doc = bot_features()
+            srv = server_config()
             store_on = doc.get("store_enabled", srv.get("store_status", "on") != "off")
             smm_read_only_callbacks = ("smm_open", "smm_status_menu", "smm_history", "smm_rf:")
             if (
@@ -169,11 +215,9 @@ ROOT_ADMIN_IDS = tuple(ADMIN_IDS)
 
 
 def sync_admin_ids() -> list[int]:
-    try:
-        doc = settings_col.find_one({"_id": "admin_config"}) or {}
-    except Exception:
-        doc = {}
-    extra = [int(x) for x in doc.get("extra_admins", []) if str(x).lstrip("-").isdigit()]
+    """Refresh the admin list (cached: this runs on every admin check)."""
+    doc = cached_value("admin_config", lambda: settings_col.find_one({"_id": "admin_config"}) or {}, ttl=10)
+    extra = [int(x) for x in (doc or {}).get("extra_admins", []) if str(x).lstrip("-").isdigit()]
     merged = list(dict.fromkeys([*ROOT_ADMIN_IDS, *extra]))
     ADMIN_IDS[:] = merged
     return merged
@@ -190,6 +234,7 @@ def add_admin_id(uid: int) -> list[int]:
         {"$set": {"extra_admins": extra}},
         upsert=True,
     )
+    invalidate_cache("admin_config")
     return sync_admin_ids()
 
 
@@ -237,7 +282,7 @@ class BanCheckMiddleware(BaseMiddleware):
                         await event.answer("🚫 You are banned from using this bot.", show_alert=True)
                     return
 
-                feat = settings_col.find_one({"_id": "bot_features"}) or {}
+                feat = bot_features()
                 if feat.get("maintenance_enabled", False):
                     if isinstance(event, Message):
                         kb = InlineKeyboardMarkup(inline_keyboard=[
@@ -264,13 +309,62 @@ class BanCheckMiddleware(BaseMiddleware):
         
 # ================= Bot Setup =================
 bot = RichBot(token=BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
-bot.set_currency_resolver(
-    lambda chat_id: (users_col.find_one({"_id": chat_id}) or {}).get("currency", "INR")
-    if isinstance(chat_id, int) else "INR"
-)
+
+
+def _resolve_display_currency(chat_id) -> str:
+    """chat_id -> INR|USD, cached.
+
+    This runs for EVERY outgoing message, so it must never hit Mongo directly.
+    """
+    if not isinstance(chat_id, int):
+        return "INR"
+    entry = _cache_store.get(f"currency:{chat_id}")
+    if entry is not None and time.time() - entry[0] < 30:
+        return entry[1]
+    try:
+        currency = (users_col.find_one({"_id": chat_id}) or {}).get("currency", "INR") or "INR"
+    except Exception:
+        return entry[1] if entry is not None else "INR"
+    if len(_cache_store) > 20000:      # bound the cache (many users)
+        _cache_store.clear()
+    _cache_store[f"currency:{chat_id}"] = (time.time(), currency)
+    return currency
+
+
+bot.set_currency_resolver(_resolve_display_currency)
 dp = Dispatcher()
 dp.update.middleware(BanCheckMiddleware())
 dp.callback_query.outer_middleware(FeatureGateMiddleware())
+
+
+# ================= Latency monitor (/ping) =================
+_PERF = {
+    "handler_ms": [],      # rolling handler durations
+    "last_update": 0.0,
+    "slow_count": 0,
+    "total_count": 0,
+}
+
+
+class LatencyMiddleware(BaseMiddleware):
+    """Measure every update so /ping can report real bot speed."""
+
+    async def __call__(self, handler, event, data):
+        started = time.perf_counter()
+        try:
+            return await handler(event, data)
+        finally:
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            samples = _PERF["handler_ms"]
+            samples.append(elapsed_ms)
+            del samples[:-200]
+            _PERF["last_update"] = time.time()
+            _PERF["total_count"] += 1
+            if elapsed_ms > 900:
+                _PERF["slow_count"] += 1
+
+
+dp.update.outer_middleware(LatencyMiddleware())
 
 
 # ================= FSM =================
@@ -661,26 +755,32 @@ async def logout_bot(call: CallbackQuery):
 
 # ================ START =================
 def get_feature_settings() -> dict:
-    """Return global user-menu switches and referral/maintenance settings, backfilling newly added options."""
-    srv = settings_col.find_one({"_id": "server_config"}) or {}
-    default_store = srv.get("store_status", "on") != "off"
-    defaults = {
-        "smm_enabled": True,
-        "whatsapp_enabled": True,
-        "store_enabled": default_store,
-        "maintenance_enabled": False,
-        "refer_bonus": 0.1,
-        "refer_commission_percent": 2.0,
-    }
-    doc = settings_col.find_one({"_id": "bot_features"})
-    if not doc:
-        settings_col.insert_one({"_id": "bot_features", **defaults})
-        return defaults
-    missing = {key: value for key, value in defaults.items() if key not in doc}
-    if missing:
-        settings_col.update_one({"_id": "bot_features"}, {"$set": missing})
-        doc.update(missing)
-    return doc
+    """Global user-menu switches (cached ~3s; admin changes apply instantly enough).
+
+    This is called for every menu render, so it must not hit Mongo each time.
+    """
+    def _load() -> dict:
+        srv = server_config()
+        default_store = srv.get("store_status", "on") != "off"
+        defaults = {
+            "smm_enabled": True,
+            "whatsapp_enabled": True,
+            "store_enabled": default_store,
+            "maintenance_enabled": False,
+            "refer_bonus": 0.1,
+            "refer_commission_percent": 2.0,
+        }
+        doc = settings_col.find_one({"_id": "bot_features"})
+        if not doc:
+            settings_col.insert_one({"_id": "bot_features", **defaults})
+            return defaults
+        missing = {key: value for key, value in defaults.items() if key not in doc}
+        if missing:
+            settings_col.update_one({"_id": "bot_features"}, {"$set": missing})
+            doc.update(missing)
+        return doc
+
+    return cached_value("bot_features", _load)
 
 
 async def reward_referral_if_eligible(user_id: int, display_name: str):
@@ -1068,6 +1168,7 @@ async def set_currency(cq: CallbackQuery):
     if currency not in CURRENCIES:
         return await cq.answer("Invalid currency", show_alert=True)
     users_col.update_one({"_id": cq.from_user.id}, {"$set": {"currency": currency}}, upsert=True)
+    invalidate_cache(f"currency:{cq.from_user.id}")   # apply the new currency immediately
     user = users_col.find_one({"_id": cq.from_user.id}) or {}
     await show_main(cq.message, cq.from_user.id, cq.from_user.full_name, edit=True)
     await cq.answer(tr(user, "saved"))
@@ -1256,71 +1357,106 @@ def get_country_name(code):
     # No flag emoji: flags have no Premium IDs in the bundled packs.
     return ISO_COUNTRY_MAP.get(code.upper(), f"{code.upper()}")
 
-async def fetch_server2_countries():
-    """Fetches and sorts countries from the active API (TGPVA or TG-Lion)"""
-    settings = settings_col.find_one({"_id": "server_config"}) or {}
+# Server 2 catalog cache: the provider list changes at most every few minutes,
+# but the old code re-downloaded it on every single screen/purchase click.
+S2_COUNTRIES_TTL = int(os.getenv("S2_COUNTRIES_TTL", "60"))
+_s2_countries_cache: dict = {"t": 0.0, "rows": [], "api": ""}
+_S2_SESSION: aiohttp.ClientSession | None = None
+_S2_TIMEOUT = aiohttp.ClientTimeout(total=10, connect=5)
+
+
+def _s2_session() -> aiohttp.ClientSession:
+    """Reuse one keep-alive HTTP session (no TLS handshake per request)."""
+    global _S2_SESSION
+    if _S2_SESSION is None or _S2_SESSION.closed:
+        _S2_SESSION = aiohttp.ClientSession(
+            timeout=_S2_TIMEOUT,
+            connector=aiohttp.TCPConnector(limit=8, ttl_dns_cache=300, force_close=False),
+        )
+    return _S2_SESSION
+
+
+async def fetch_server2_countries(force: bool = False):
+    """Fetches and sorts countries from the active API (TGPVA or TG-Lion).
+
+    Cached for ``S2_COUNTRIES_TTL`` seconds so menu navigation is instant; if a
+    refresh fails the last good list is returned instead of an empty screen.
+    """
+    settings = server_config()
     active_api = settings.get("s2_api", "tgpva")
     profit_margin = float(settings.get("s2_profit", 0.0))
-    
+
+    now = time.time()
+    if (not force and _s2_countries_cache["rows"]
+            and _s2_countries_cache["api"] == active_api
+            and now - _s2_countries_cache["t"] < S2_COUNTRIES_TTL):
+        return _s2_countries_cache["rows"], active_api
+
     countries_list = []
-    
-    async with aiohttp.ClientSession() as session:
-        if active_api == "tgpva":
-            url = f"https://tgpva.com/api/user/getCountries?apiKey={TGPVA_API_KEY}"
-            try:
-                async with session.get(url, timeout=10) as resp:
-                    data = await resp.json()
-                    if data.get("ok") and "result" in data:
-                        res = data["result"]
+
+    session = _s2_session()
+    if active_api == "tgpva":
+        url = f"https://tgpva.com/api/user/getCountries?apiKey={TGPVA_API_KEY}"
+        try:
+            async with session.get(url, timeout=10) as resp:
+                data = await resp.json()
+                if data.get("ok") and "result" in data:
+                    res = data["result"]
                         
-                        # Safely find the service key ("1", "tg", "telegram", or first available dict)
-                        countries_dict = res.get("countries", {})
-                        avail_dict = res.get("availability", {})
+                    # Safely find the service key ("1", "tg", "telegram", or first available dict)
+                    countries_dict = res.get("countries", {})
+                    avail_dict = res.get("availability", {})
                         
-                        srv_key = "1" if "1" in countries_dict else ("tg" if "tg" in countries_dict else None)
+                    srv_key = "1" if "1" in countries_dict else ("tg" if "tg" in countries_dict else None)
                         
-                        # If standard keys aren't found, try grabbing the first available service key
-                        if not srv_key and isinstance(countries_dict, dict) and len(countries_dict) > 0:
-                            srv_key = list(countries_dict.keys())[0]
+                    # If standard keys aren't found, try grabbing the first available service key
+                    if not srv_key and isinstance(countries_dict, dict) and len(countries_dict) > 0:
+                        srv_key = list(countries_dict.keys())[0]
                             
-                        if srv_key and srv_key in countries_dict:
-                            prices = countries_dict[srv_key]
-                            qtys = avail_dict.get(srv_key, {})
+                    if srv_key and srv_key in countries_dict:
+                        prices = countries_dict[srv_key]
+                        qtys = avail_dict.get(srv_key, {})
                             
-                            for code, base_price in prices.items():
-                                try:
-                                    # Safe type casting to handle string outputs from API
-                                    qty = int(float(qtys.get(code, 0)))
-                                    price_val = float(base_price)
-                                    
-                                    if qty > 0 and price_val > 0:
-                                        final_usd = price_val + (price_val * profit_margin / 100.0)
-                                        full_name = get_country_name(code)
-                                        countries_list.append({"code": code, "name": full_name, "price": final_usd, "qty": qty})
-                                except (ValueError, TypeError):
-                                    continue
-            except Exception as e:
-                print(f"❌ TGPVA Fetch Error: {e}")
-                                
-        elif active_api == "tglion":
-            url = f"https://TG-Lion.net?action=available_countries&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
-            try:
-                async with session.get(url, timeout=10) as resp:
-                    data = await resp.json()
-                    if data.get("status") == "ok" and "countries" in data:
-                        for c in data["countries"].values():
+                        for code, base_price in prices.items():
                             try:
-                                base_price = float(c["price"])
-                                qty = int(float(c.get("qty", 0)))
-                                if qty > 0:
-                                    final_usd = base_price + (base_price * profit_margin / 100.0)
-                                    countries_list.append({"code": c["code"], "name": c["name"], "price": final_usd, "qty": qty})
+                                # Safe type casting to handle string outputs from API
+                                qty = int(float(qtys.get(code, 0)))
+                                price_val = float(base_price)
+                                    
+                                if qty > 0 and price_val > 0:
+                                    final_usd = price_val + (price_val * profit_margin / 100.0)
+                                    full_name = get_country_name(code)
+                                    countries_list.append({"code": code, "name": full_name, "price": final_usd, "qty": qty})
                             except (ValueError, TypeError):
                                 continue
-            except Exception as e:
-                print(f"❌ TG-Lion Fetch Error: {e}")
+        except Exception as e:
+            print(f"❌ TGPVA Fetch Error: {e}")
+                                
+    elif active_api == "tglion":
+        url = f"https://TG-Lion.net?action=available_countries&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
+        try:
+            async with session.get(url, timeout=10) as resp:
+                data = await resp.json()
+                if data.get("status") == "ok" and "countries" in data:
+                    for c in data["countries"].values():
+                        try:
+                            base_price = float(c["price"])
+                            qty = int(float(c.get("qty", 0)))
+                            if qty > 0:
+                                final_usd = base_price + (base_price * profit_margin / 100.0)
+                                countries_list.append({"code": c["code"], "name": c["name"], "price": final_usd, "qty": qty})
+                        except (ValueError, TypeError):
+                            continue
+        except Exception as e:
+            print(f"❌ TG-Lion Fetch Error: {e}")
 
     countries_list.sort(key=lambda x: x["price"])
+    if countries_list:
+        _s2_countries_cache.update(t=time.time(), rows=countries_list, api=active_api)
+        return countries_list, active_api
+    # Refresh failed / empty: serve the last good snapshot so the UI never dies.
+    if _s2_countries_cache["rows"] and _s2_countries_cache["api"] == active_api:
+        return _s2_countries_cache["rows"], active_api
     return countries_list, active_api
 
 
@@ -1333,7 +1469,7 @@ async def callback_buy_main(cq: CallbackQuery):
     balance_inr = user.get('balance', 0.0)
     balance_usdt = balance_inr / USD_TO_INR
     
-    settings = settings_col.find_one({"_id": "server_config"}) or {}
+    settings = server_config()
     s1 = settings.get("s1", "active")
     s2 = settings.get("s2", "active")
     s3 = settings.get("s3", "maintenance")
@@ -1442,7 +1578,7 @@ def safe_extract_float(val):
 
 # --- Helper: API Balance Check & Admin Low Balance Alert ---
 async def check_s2_api_balance():
-    settings = settings_col.find_one({"_id": "server_config"}) or {}
+    settings = server_config()
     active_api = settings.get("s2_api", "tgpva")
     
     try:
@@ -1521,9 +1657,12 @@ async def callback_buy_server2(cq: CallbackQuery):
         for i in range(0, len(nav), 8):
             kb.row(*nav[i:i+8])
         
-    # 3. Big Search Button Row
-    kb.row(InlineKeyboardButton(text="🔍 Search Country / Prefix", callback_data="srv2_search_init"))
-    
+    # 3. Search (left) + History (right)
+    kb.row(
+        InlineKeyboardButton(text="🔍 Search", callback_data="srv2_search_init"),
+        InlineKeyboardButton(text="📦 History", callback_data="s2_hist:0"),
+    )
+
     # 4. Big Back Button Row
     kb.row(InlineKeyboardButton(text="⬅️ Back to Servers", callback_data="buy"))
     
@@ -1642,7 +1781,7 @@ async def srv2_show_terms(cq: CallbackQuery):
     usd_price = float(usd_price)
     inr_price = apply_user_discount(usd_price * USD_TO_INR, cq.from_user.id)
     
-    settings = settings_col.find_one({"_id": "server_config"}) or {}
+    settings = server_config()
     active_api = settings.get("s2_api", "tgpva")
     country_display_name = get_country_name(code) if active_api == "tgpva" else code
     
@@ -1686,6 +1825,7 @@ async def log_api_response(api_name: str, action: str, url: str, raw_response: s
 
 import urllib.parse
 import json
+import time
 import re
 
 # --- PURCHASE EXECUTION (SERVER 2) ---
@@ -1768,12 +1908,15 @@ async def srv2_buy_number(cq: CallbackQuery):
 
     orders_col.insert_one({
         "user_id": user_id, "country": country_display_name, "number": phone_number,
-        "price": inr_price, "server": 2, "status": "purchased", "created_at": datetime.now(timezone.utc)
+        "price": inr_price, "server": 2, "status": "purchased", "created_at": datetime.now(timezone.utc),
+        # Kept so History can re-fetch the login code later while the session lives.
+        "hash": order_hash, "api": active_api, "country_code": code,
     })
     
     kb = InlineKeyboardBuilder()
+    intl_phone = "+" + str(phone_number).lstrip("+")
     kb.row(InlineKeyboardButton(text="📩 Get Code", callback_data=f"srv2_otp:{phone_number}:{order_hash}"),
-           InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=str(phone_number))))
+           InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=intl_phone)))
     kb.row(InlineKeyboardButton(text="♻️ Buy Again", callback_data=f"srv2_info:{code}:{usd_price:.4f}"))
     kb.row(InlineKeyboardButton(text="👨‍💻 Support", url=f"https://t.me/{SUPPORT}"))
 
@@ -1781,12 +1924,237 @@ async def srv2_buy_number(cq: CallbackQuery):
         f"<h2>✅ Account Purchased — Server 2</h2>"
         f"<blockquote>{tg_icon()} <b>Service:</b> Telegram (Server 2)<br>"
         f"🌍 <b>Country:</b> {country_display_name}<br>"
-        f"📞 <b>Number:</b> <code>{phone_number}</code><br>"
+        f"📞 <b>Number:</b> <code>{intl_phone}</code><br>"
         f"🏷️ <b>Price Paid:</b> <code>₹{inr_price:.2f}</code><br>"
         f"💰 <b>Remaining Balance:</b> <code>₹{new_balance:.2f}</code></blockquote>"
         "<p>👇 <i>Request a login code in Telegram, then tap <b>Get Code</b> below:</i></p>",
         parse_mode="HTML", reply_markup=kb.as_markup()
     )
+
+
+# ================= HISTORY (SERVER 2) =================
+S2_HISTORY_PER_PAGE = 6
+
+
+def s2_intl(number) -> str:
+    """Customer number in international format (single leading +)."""
+    raw = str(number or "").strip()
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    return f"+{digits}" if digits else raw
+
+
+async def s2_request_code(phone_number: str, order_hash: str, active_api: str):
+    """Ask the Server 2 provider for the latest login code of a number.
+
+    Returns ``(code, password)`` — ``code`` is None when no SMS has arrived yet.
+    Works for a fresh order *and* for any order opened from History, so the user
+    can receive more than one OTP while the session is still active.
+    """
+    code, password = None, "None"
+    session = _s2_session()
+    if active_api == "tgpva":
+        url = f"https://tgpva.com/api/user/getCode?apiKey={TGPVA_API_KEY}&number={phone_number}&hash={order_hash}"
+        try:
+            async with session.get(url, timeout=15) as resp:
+                text_resp = await resp.text()
+                await log_api_response("TGPVA", "getCode (OTP)", url, text_resp)
+                data = json.loads(text_resp)
+                if data.get("ok") and data["result"]["status"] == "Received":
+                    code = str(data["result"]["code"]).strip()
+                    password = str(data["result"].get("password", "None")).strip()
+        except Exception:
+            pass
+    elif active_api == "tglion":
+        safe_num = urllib.parse.quote(str(phone_number).strip())
+        url = f"https://TG-Lion.net?action=getCode&number={safe_num}&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
+        try:
+            async with session.get(url, timeout=15) as resp:
+                text_resp = await resp.text()
+                is_error = "ok" not in text_resp.lower() or "code" not in text_resp.lower()
+                await log_api_response("TG-Lion", "getCode (OTP)", url, text_resp, is_error)
+                try:
+                    data = json.loads(text_resp)
+                    if data.get("status") == "ok" and "code" in data:
+                        code = str(data.get("code")).strip()
+                        password = str(data.get("pass", "None")).strip()
+                except Exception:
+                    if "ok" in text_resp.lower() and '"code"' in text_resp:
+                        c_match = re.search(r'"code"\s*:\s*"?(\d+)"?', text_resp)
+                        p_match = re.search(r'"pass"\s*:\s*"([^"]*)"', text_resp)
+                        if c_match:
+                            code = c_match.group(1).strip()
+                        if p_match:
+                            password = p_match.group(1).strip()
+        except Exception:
+            pass
+    return code, password
+
+
+def s2_find_order(order_id, user_id):
+    """Load a Server 2 order (ObjectId, string or int ids all supported)."""
+    candidates = []
+    try:
+        candidates.append(ObjectId(str(order_id)))
+    except Exception:
+        pass
+    raw = str(order_id)
+    candidates.append(raw)
+    if raw.lstrip("-").isdigit():
+        candidates.append(int(raw))
+    for candidate in candidates:
+        try:
+            doc = orders_col.find_one({"_id": candidate})
+        except Exception:
+            continue
+        if doc and str(doc.get("user_id")) == str(user_id) and doc.get("server") in (2, "2"):
+            return doc
+    return None
+
+
+def s2_history_kb(orders, page, has_next):
+    rows = []
+    for o in orders:
+        number = s2_intl(o.get("number"))
+        label = f"{str(o.get('country') or 'Order')[:14]} · {number}"
+        rows.append([InlineKeyboardButton(text=f"📱 {label}", callback_data=f"s2_ord:{o.get('_id')}")])
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton(text="◀️ Prev", callback_data=f"s2_hist:{page - 1}"))
+    if has_next:
+        nav.append(InlineKeyboardButton(text="Next ▶️", callback_data=f"s2_hist:{page + 1}"))
+    if nav:
+        rows.append(nav)
+    rows.append([InlineKeyboardButton(text="🔍 Search", callback_data="srv2_search_init"),
+                 InlineKeyboardButton(text="⬅️ Back", callback_data="buy_server2:0")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+@dp.callback_query(F.data.startswith("s2_hist:"))
+async def s2_history(cq: CallbackQuery):
+    raw_page = cq.data.split(":", 1)[1] if ":" in cq.data else "0"
+    try:
+        page = max(0, int(raw_page))
+    except (TypeError, ValueError):
+        page = 0
+    await cq.answer()
+    query = {"user_id": cq.from_user.id, "server": {"$in": [2, "2"]}}
+    try:
+        orders = list(orders_col.find(query).sort("created_at", -1)
+                      .skip(page * S2_HISTORY_PER_PAGE).limit(S2_HISTORY_PER_PAGE + 1))
+    except Exception:
+        orders = []
+    has_next = len(orders) > S2_HISTORY_PER_PAGE
+    orders = orders[:S2_HISTORY_PER_PAGE]
+    if not orders:
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="🔍 Search", callback_data="srv2_search_init"),
+             InlineKeyboardButton(text="⬅️ Back", callback_data="buy_server2:0")],
+        ])
+        text = (
+            "<h2>📦 Server 2 — My History</h2>"
+            "<blockquote>No Server 2 orders yet.<br>Buy a Telegram account and it will appear here — "
+            "you can request the login code again while the session is active.</blockquote>"
+        )
+        return await cq.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
+    text = (
+        "<h2>📦 Server 2 — My History</h2>"
+        "<blockquote>"
+        f"🧾 <b>Orders:</b> <code>{len(orders)}</code> · 📄 <b>Page:</b> <code>{page + 1}</code><br>"
+        "Open any order to copy its number or receive the login OTP again while the session is alive."
+        "</blockquote>"
+    )
+    await cq.message.edit_text(text, parse_mode="HTML", reply_markup=s2_history_kb(orders, page, has_next))
+
+
+@dp.callback_query(F.data.startswith("s2_ord:"))
+async def s2_order_detail(cq: CallbackQuery):
+    order = s2_find_order(cq.data.split(":", 1)[1], cq.from_user.id)
+    if not order:
+        return await cq.answer("Order not found.", show_alert=True)
+    await cq.answer()
+    number = s2_intl(order.get("number"))
+    api = str(order.get("api") or (server_config().get("s2_api", "tgpva")))
+    has_hash = bool(str(order.get("hash") or "").strip() and str(order.get("hash")) != "None")
+    rows = [
+        [InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=number))],
+    ]
+    if has_hash:
+        rows.append([InlineKeyboardButton(text="📩 Get Code", callback_data=f"s2_code:{order.get('_id')}")])
+        if api == "tgpva":
+            rows.append([InlineKeyboardButton(text="🚪 Logout Bot Device",
+                                              callback_data=f"srv2_logout:{str(order.get('number')).lstrip('+')}")])
+    if order.get("country_code"):
+        rows.append([InlineKeyboardButton(text="♻️ Buy Again",
+                                          callback_data=f"s2_again:{order.get('_id')}")])
+    rows.append([InlineKeyboardButton(text="◀️ History", callback_data="s2_hist:0"),
+                 InlineKeyboardButton(text="⬅️ Back", callback_data="buy_server2:0")])
+    created = order.get("created_at")
+    date_txt = created.strftime("%d %b %Y, %H:%M UTC") if hasattr(created, "strftime") else "—"
+    price = float(order.get("price") or 0.0)
+    text = (
+        "<h2>📦 Server 2 — Order</h2>"
+        "<blockquote>"
+        f"🌍 <b>Country:</b> {html.escape(str(order.get('country') or '—'))}<br>"
+        f"📞 <b>Number:</b> <code>{number}</code><br>"
+        f"💵 <b>Price:</b> <code>₹{price:.2f}</code><br>"
+        f"📌 <b>Status:</b> {html.escape(str(order.get('status') or 'purchased').capitalize())} · "
+        f"<code>{api.upper()}</code><br>"
+        f"🕒 <b>Date:</b> {date_txt}"
+        "</blockquote>"
+        + ("<blockquote>⏳ <b>Session active</b> — tap <b>Get Code</b> to receive the login OTP again.</blockquote>"
+           if has_hash else
+           "<blockquote>ℹ️ This order has no stored provider session, so codes cannot be re-requested.</blockquote>")
+    )
+    await cq.message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@dp.callback_query(F.data.startswith("s2_code:"))
+async def s2_order_code(cq: CallbackQuery):
+    order = s2_find_order(cq.data.split(":", 1)[1], cq.from_user.id)
+    if not order:
+        return await cq.answer("Order not found.", show_alert=True)
+    number = s2_intl(order.get("number"))
+    order_hash = str(order.get("hash") or "None")
+    api = str(order.get("api") or server_config().get("s2_api", "tgpva"))
+    await cq.answer("📩 Requesting OTP…")
+    code, password = await s2_request_code(str(order.get("number") or "").lstrip("+"), order_hash, api)
+    if not code:
+        return await cq.answer("💬 No code yet. The session is still open — tap Get Code again in a few seconds.",
+                               show_alert=True)
+    try:
+        orders_col.update_one({"_id": order["_id"]}, {"$set": {"last_code": str(code)}})
+    except Exception:
+        pass
+    rows = [
+        [InlineKeyboardButton(text="📋 Copy OTP", copy_text=CopyTextButton(text=str(code))),
+         InlineKeyboardButton(text="📋 Copy 2FA", copy_text=CopyTextButton(text=str(password)))],
+        [InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=number))],
+        [InlineKeyboardButton(text="🔄 Get New Code", callback_data=f"s2_code:{order.get('_id')}")],
+    ]
+    if api == "tgpva":
+        rows.append([InlineKeyboardButton(text="🚪 Logout Bot Device",
+                                          callback_data=f"srv2_logout:{str(order.get('number')).lstrip('+')}")])
+    rows.append([InlineKeyboardButton(text="◀️ History", callback_data="s2_hist:0")])
+    text = (
+        "<h2>✅ Login Code Received</h2>"
+        "<blockquote>"
+        f"📞 <b>Number:</b> <code>{number}</code><br>"
+        f"💬 <b>Login Code:</b> <code>{html.escape(str(code))}</code><br>"
+        f"🔐 <b>2FA Password:</b> <code>{html.escape(str(password))}</code>"
+        "</blockquote>"
+    )
+    await cq.message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@dp.callback_query(F.data.startswith("s2_again:"))
+async def s2_buy_again(cq: CallbackQuery):
+    order = s2_find_order(cq.data.split(":", 1)[1], cq.from_user.id)
+    if not order or not order.get("country_code"):
+        return await cq.answer("This order cannot be repeated.", show_alert=True)
+    await cq.answer()
+    price = float(order.get("price") or 0.0) / USD_TO_INR
+    cq2 = cq.model_copy(update={"data": f"srv2_info:{order['country_code']}:{price:.4f}"})
+    return await srv2_country_info(cq2)
 
 
 # --- GET OTP (SERVER 2) ---
@@ -1795,46 +2163,12 @@ async def srv2_get_otp(cq: CallbackQuery):
     parts = cq.data.split(":")
     phone_number = parts[1]
     order_hash = parts[2] if len(parts) > 2 else "None"
-    
+
     await cq.answer("🔄 Requesting OTP...", show_alert=False)
-    
-    settings = settings_col.find_one({"_id": "server_config"}) or {}
+
+    settings = server_config()
     active_api = settings.get("s2_api", "tgpva")
-    code, password = None, "None"
-    
-    async with aiohttp.ClientSession() as session:
-        if active_api == "tgpva":
-            url = f"https://tgpva.com/api/user/getCode?apiKey={TGPVA_API_KEY}&number={phone_number}&hash={order_hash}"
-            try:
-                async with session.get(url, timeout=15) as resp:
-                    text_resp = await resp.text()
-                    await log_api_response("TGPVA", "getCode (OTP)", url, text_resp)
-                    data = json.loads(text_resp)
-                    if data.get("ok") and data["result"]["status"] == "Received":
-                        code = str(data["result"]["code"]).strip()
-                        password = str(data["result"].get("password", "None")).strip()
-            except Exception: pass
-            
-        elif active_api == "tglion":
-            safe_num = urllib.parse.quote(str(phone_number).strip())
-            url = f"https://TG-Lion.net?action=getCode&number={safe_num}&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
-            try:
-                async with session.get(url, timeout=15) as resp:
-                    text_resp = await resp.text()
-                    is_error = "ok" not in text_resp.lower() or "code" not in text_resp.lower()
-                    await log_api_response("TG-Lion", "getCode (OTP)", url, text_resp, is_error)
-                    try:
-                        data = json.loads(text_resp)
-                        if data.get("status") == "ok" and "code" in data:
-                            code = str(data.get("code")).strip()
-                            password = str(data.get("pass", "None")).strip()
-                    except Exception:
-                        if "ok" in text_resp.lower() and '"code"' in text_resp:
-                            c_match = re.search(r'"code"\s*:\s*"?(\d+)"?', text_resp)
-                            p_match = re.search(r'"pass"\s*:\s*"([^"]*)"', text_resp)
-                            if c_match: code = c_match.group(1).strip()
-                            if p_match: password = p_match.group(1).strip()
-            except Exception: pass
+    code, password = await s2_request_code(phone_number, order_hash, active_api)
 
     if code:
         kb = InlineKeyboardBuilder()
@@ -3271,6 +3605,7 @@ async def toggle_store(cq: CallbackQuery):
     new_status = "on" if new_enabled else "off"
     settings_col.update_one({"_id": "bot_features"}, {"$set": {"store_enabled": new_enabled}}, upsert=True)
     settings_col.update_one({"_id": "server_config"}, {"$set": {"store_status": new_status}}, upsert=True)
+    invalidate_cache()   # admin switch applies on the very next tap
 
     await cq.answer(f"Store turned {'ON' if new_enabled else 'OFF'}", show_alert=True)
     await render_store_dashboard(cq.message, edit=True)
@@ -3410,7 +3745,7 @@ async def store_add_price(msg: Message, state: FSMContext):
 @dp.callback_query(F.data == "store_menu")
 async def user_store_menu(cq: CallbackQuery):
     features = get_feature_settings()
-    settings = settings_col.find_one({"_id": "server_config"}) or {}
+    settings = server_config()
     if not features.get("store_enabled", True) or settings.get("store_status", "on") == "off":
         return await cq.answer("⚠️ Digital Store is currently OFF. Please try again later.", show_alert=True)
 
@@ -3738,27 +4073,134 @@ async def callback_edit_cancel(cq: CallbackQuery, state: FSMContext):
     await cq.message.edit_text("❌ Edit cancelled.")
 
 
+# ================= /ping — real bot speed check =================
+def _speed_badge(ms: float) -> tuple[str, str]:
+    """Return (emoji, label) for a measured latency in milliseconds."""
+    if ms <= 300:
+        return "⚡", "FAST"
+    if ms <= 900:
+        return "🙂", "NORMAL"
+    return "🐢", "SLOW"
+
+
+@dp.message(Command("ping"))
+async def cmd_ping(msg: Message):
+    """Live speed check: Telegram API, database, event loop and handler timings."""
+    t0 = time.perf_counter()
+    try:
+        await bot.get_me()
+        api_ms = (time.perf_counter() - t0) * 1000.0
+        api_line = f"<code>{api_ms:.0f} ms</code>"
+    except Exception as exc:
+        api_ms = 9999.0
+        api_line = f"<code>error</code> <i>({escape(type(exc).__name__)})</i>"
+
+    t1 = time.perf_counter()
+    try:
+        await asyncio.to_thread(users_col.find_one, {"_id": msg.from_user.id})
+        db_ms = (time.perf_counter() - t1) * 1000.0
+        db_line = f"<code>{db_ms:.0f} ms</code>"
+    except Exception:
+        db_ms = 9999.0
+        db_line = "<code>error</code>"
+
+    t2 = time.perf_counter()
+    await asyncio.sleep(0.1)
+    loop_lag_ms = max(0.0, (time.perf_counter() - t2) * 1000.0 - 100.0)
+
+    samples = _PERF["handler_ms"]
+    avg_handler = sum(samples) / len(samples) if samples else 0.0
+    worst_handler = max(samples) if samples else 0.0
+    score_ms = max(api_ms, avg_handler) if avg_handler else api_ms
+    emoji, label = _speed_badge(score_ms)
+
+    uptime = datetime.now(timezone.utc) - BOT_STARTED_AT
+    hours, remainder = divmod(int(uptime.total_seconds()), 3600)
+    minutes, seconds = divmod(remainder, 60)
+
+    text = (
+        f"<h2>{tg_icon()} Bot Status — {emoji} {label}</h2>"
+        "<blockquote>"
+        f"📡 <b>Telegram API:</b> {api_line}<br>"
+        f"📡 <b>Database:</b> {db_line}<br>"
+        f"🛰️ <b>Event loop lag:</b> <code>{loop_lag_ms:.0f} ms</code><br>"
+        f"💓 <b>Avg handler:</b> <code>{avg_handler:.0f} ms</code> · "
+        f"worst <code>{worst_handler:.0f} ms</code>"
+        "</blockquote>"
+        "<blockquote>"
+        f"🕒 <b>Uptime:</b> <code>{hours}h {minutes}m {seconds}s</code><br>"
+        f"📨 <b>Updates handled:</b> <code>{_PERF['total_count']}</code> · "
+        f"slow <code>{_PERF['slow_count']}</code>"
+        "</blockquote>"
+        f"<p>{emoji} <b>Status:</b> <code>{label}</code> — "
+        "<i>fast ≤ 300 ms · normal ≤ 900 ms · slow above</i></p>"
+    )
+    kb = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🔄 Check Again", callback_data="ping_refresh"),
+    ]])
+    await msg.answer(text, parse_mode="HTML", reply_markup=kb)
+
+
+@dp.callback_query(F.data == "ping_refresh")
+async def cb_ping_refresh(cq: CallbackQuery):
+    await cq.answer("🔄 Checking…")
+    await cmd_ping(cq.message)
+
+
 @dp.callback_query(F.data == "stats")
 async def callback_stats(cq: CallbackQuery):
-    user = users_col.find_one({"_id": cq.from_user.id})
-    if not user:
-        user = get_or_create_user(cq.from_user.id, cq.from_user.username)
+    """Account screen: clean line-by-line layout with live account stats."""
+    user = users_col.find_one({"_id": cq.from_user.id}) or get_or_create_user(cq.from_user.id, cq.from_user.username)
     disc = get_user_discount(user)
-    disc_line = f"<br><br>🏷️ <b>VIP Discount:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
+
+    # Live counters (cheap indexed queries, one round each)
+    try:
+        total_orders = orders_col.count_documents({"user_id": cq.from_user.id})
+    except Exception:
+        total_orders = 0
+    try:
+        spent_doc = list(orders_col.aggregate([
+            {"$match": {"user_id": cq.from_user.id}},
+            {"$group": {"_id": None, "total": {"$sum": "$price"}}},
+        ]))
+        total_spent = float(spent_doc[0]["total"]) if spent_doc else 0.0
+    except Exception:
+        total_spent = 0.0
+    try:
+        referrals = users_col.count_documents({"referred_by": cq.from_user.id})
+    except Exception:
+        referrals = 0
+
     currency_code = str(user.get("currency", "INR") or "INR").upper()
     currency_label = "USD ($)" if currency_code == "USD" else "INR (₹)"
-    # Owner-requested Account layout: every field on its own line with a
-    # blank line between fields — never crammed onto one running line.
-    steps_text = (
+    username_txt = f"@{cq.from_user.username}" if cq.from_user.username else "—"
+    joined = user.get("joined_at")
+    joined_txt = joined.strftime("%d %b %Y") if hasattr(joined, "strftime") else "—"
+    disc_line = f"{disc:g}% OFF" if disc > 0 else "Not active"
+
+    # Owner layout: one field per line, blank line between fields, nothing
+    # crammed onto a running line (no literal \n, only rich <br> breaks).
+    text = (
         f"<h2>{tg_icon()} TGA Store | API</h2>"
         "<h3>👤 Account</h3>"
-        f"<blockquote>👤 <b>Name:</b> {html.escape(cq.from_user.full_name)}<br><br>"
-        f"💻 <b>Username:</b> @{cq.from_user.username if cq.from_user.username else 'N/A'}<br><br>"
+        "<blockquote>"
+        f"👤 <b>Name:</b> {escape(cq.from_user.full_name)}<br><br>"
+        f"💻 <b>Username:</b> {escape(username_txt)}<br><br>"
         f"🆔 <b>User ID:</b> <code>{cq.from_user.id}</code><br><br>"
+        f"📅 <b>Member since:</b> {joined_txt}<br><br>"
         f"💰 <b>Your Balance:</b> <code>{format_balance(user)}</code><br><br>"
-        f"💱 <b>Currency:</b> {currency_label}{disc_line}</blockquote>"
-        f"<blockquote>{tg_icon()} <b>Bot:</b> @{get_bot_username()}<br><br>"
-        f"📈 <b>Sales Log:</b> @{SALESLOG}</blockquote>"
+        f"💱 <b>Currency:</b> {currency_label}<br><br>"
+        f"🏷️ <b>VIP Discount:</b> {disc_line}"
+        "</blockquote>"
+        "<blockquote>"
+        f"🧾 <b>Total Orders:</b> <code>{total_orders}</code><br><br>"
+        f"💸 <b>Total Spent:</b> <code>{format_balance({'balance': total_spent, 'currency': currency_code})}</code><br><br>"
+        f"🎁 <b>Referrals:</b> <code>{referrals}</code>"
+        "</blockquote>"
+        "<blockquote>"
+        f"{tg_icon()} <b>Bot:</b> @{get_bot_username()}<br><br>"
+        f"📈 <b>Sales Log:</b> @{SALESLOG}"
+        "</blockquote>"
     )
 
     kb = InlineKeyboardBuilder()
@@ -3767,14 +4209,16 @@ async def callback_stats(cq: CallbackQuery):
         InlineKeyboardButton(text="📂 Purchase History", callback_data="history"),
     )
     kb.row(
+        InlineKeyboardButton(text="📦 My OTP Orders", callback_data="s3h:0"),
+        InlineKeyboardButton(text="📲 Buy OTPs", callback_data="s3_user_root"),
+    )
+    kb.row(
         InlineKeyboardButton(text="👨‍💻 Support", url=f"https://t.me/{OWNER}"),
         InlineKeyboardButton(text="📖 How to Use", url=f"https://t.me/{UPDATES}"),
     )
-    kb.row(
-        InlineKeyboardButton(text="⬅️ Back to Menu", callback_data="back_main")
-    )
-    
-    await cq.message.edit_text(steps_text, parse_mode="HTML", reply_markup=kb.as_markup())
+    kb.row(InlineKeyboardButton(text="⬅️ Back to Menu", callback_data="back_main"))
+
+    await cq.message.edit_text(text, parse_mode="HTML", reply_markup=kb.as_markup())
     await cq.answer()
 
 @dp.callback_query(F.data == "howto")
@@ -4854,7 +5298,7 @@ async def cmd_manage_server(msg: Message):
 
 async def send_server_dashboard(chat_id, message_id=None):
     # Fetch settings from DB (Defaults if not set)
-    settings = settings_col.find_one({"_id": "server_config"}) or {}
+    settings = server_config()
     s1 = settings.get("s1", "active")
     s2 = settings.get("s2", "active")
     s3 = settings.get("s3", "maintenance")
@@ -5566,6 +6010,7 @@ async def admin_toggle_feature(cq: CallbackQuery):
     settings_col.update_one(
         {"_id": "bot_features"}, {"$set": {field: new_val}}, upsert=True
     )
+    invalidate_cache()   # service switch applies on the very next tap
     if feature == "store":
         settings_col.update_one(
             {"_id": "server_config"},
@@ -6021,6 +6466,7 @@ async def cmd_maintenance(msg: Message):
     settings_col.update_one(
         {"_id": "bot_features"}, {"$set": {"maintenance_enabled": new_val}}, upsert=True
     )
+    invalidate_cache()
     await msg.answer(
         f"<h2>🛠️ Maintenance Mode: {'ON 🚧' if new_val else 'OFF 🟢'}</h2>"
         f"<blockquote>{'Non-admin users are now blocked with a maintenance notice while admins retain full access.' if new_val else 'The bot is now live for all users.'}</blockquote>"
@@ -6912,6 +7358,7 @@ async def main():
     await bot.set_my_commands([
         BotCommand(command="start", description="Open TGA Store | API"),
         BotCommand(command="balance", description="View wallet balance"),
+        BotCommand(command="ping", description="Check bot speed & status"),
     ])
     for admin_id in ADMIN_IDS:
         try:
@@ -6927,6 +7374,7 @@ async def main():
                 BotCommand(command="smmadmin", description="Manage SMM services"),
                 BotCommand(command="managestore", description="Manage store"),
                 BotCommand(command="broadcast", description="Broadcast replied message"),
+                BotCommand(command="ping", description="Check bot speed & status"),
             ], scope=BotCommandScopeChat(chat_id=admin_id))
         except Exception as exc:
             print(f"Could not set admin commands for {admin_id}: {exc}")

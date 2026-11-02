@@ -153,6 +153,15 @@ def mask_phone(number):
     return number[:6] + "••••"
 
 
+def intl_number(number) -> str:
+    """Return the customer number in international format (always one leading +)."""
+    raw = str(number or "").strip()
+    if not raw:
+        return ""
+    digits = "".join(ch for ch in raw if ch.isdigit())
+    return f"+{digits}" if digits else raw
+
+
 def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                                admin_ids, ADMINLOG, SALES, TEMPORASMS_API_KEY,
                                BOTUSER, CHANNEL, exchange_rate=100.0):  # $1 = ₹100 everywhere
@@ -880,11 +889,15 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
         for c in countries:
             kb.button(text=plain_country_label(c['name']), callback_data=f"s3_user_ops:{category}:{c['_id']}")
         kb.adjust(2)
-        kb.row(InlineKeyboardButton(text="🔙 Back", callback_data="back_main"))
+        kb.row(InlineKeyboardButton(text="📦 My Orders", callback_data="s3h:0"),
+               InlineKeyboardButton(text="🔙 Back", callback_data="back_main"))
         text = (
-            f"<h2>{cm['emoji']} {cm['name']} Registration [Server 3]</h2>"
-            f"<blockquote>🌍 <b>Select a Region Below:</b></blockquote>"
-            f"<p><i>⚡ Instant automated SMS OTP delivery with auto-refund protection.</i></p>"
+            f"<h2>{cm['emoji']} {cm['name']} — Choose Country</h2>"
+            "<blockquote>"
+            f"🌍 <b>Regions available:</b> <code>{len(countries)}</code><br>"
+            "⚡ Instant SMS delivery · 🔄 Re-receive OTP · ♻️ Auto refund if no code arrives"
+            "</blockquote>"
+            "<blockquote>👇 <b>Select a region</b> to see live routes and prices.</blockquote>"
         )
         await cq.answer()
         await safe_edit_or_send(bot, cq.message, text, reply_markup=kb.as_markup())
@@ -905,11 +918,17 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             btn = f"📶 Operator {item['operator']} • ₹{inr_p:.2f}" + (f" (${usd_p:.2f})" if usd_toggle == "on" else "")
             kb.button(text=btn, callback_data=f"s3_user_terms:{str(item['_id'])}")
         kb.adjust(1)
-        kb.row(InlineKeyboardButton(text="🔙 Back", callback_data=f"buy_server3:{category}"))
+        kb.row(InlineKeyboardButton(text="📦 My Orders", callback_data="s3h:0"),
+               InlineKeyboardButton(text="🔙 Back", callback_data=f"buy_server3:{category}"))
         disc_line = f"<br>🏷️ <b>VIP Discount Active:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
         text = (
-            f"<h2>{cm['emoji']} {cm['name']} — {country_name}</h2>"
-            f"<blockquote>📶 <b>Select an operator line below:</b>{disc_line}</blockquote>"
+            f"<h2>{cm['emoji']} {cm['name']} — {plain_country_label(country_name)}</h2>"
+            "<blockquote>"
+            f"📶 <b>Routes online:</b> <code>{len(items)}</code><br>"
+            "💵 <b>Price shown per number</b> · charged only after the OTP is delivered"
+            f"{disc_line}"
+            "</blockquote>"
+            "<blockquote>👇 <b>Pick an operator line</b> to continue.</blockquote>"
         )
         await cq.answer()
         await cq.message.edit_text(text, parse_mode="HTML", reply_markup=kb.as_markup())
@@ -926,21 +945,20 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
         price_label = f"₹{inr_p:.2f} | ${usd_p:.2f}" if usd_toggle == "on" else f"₹{inr_p:.2f}"
         disc_line = f"<br>🏷️ <b>VIP Discount:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
         text = (
-            "<h2>🛒 Order Confirmation & Terms</h2>"
+            "<h2>🛒 Order Confirmation</h2>"
             "<blockquote>"
-            f"{cm['emoji']} <b>App:</b> {cm['name']}\n"
-            f"🌍 <b>Region:</b> {item['country_name']}\n"
-            f"📶 <b>Operator:</b> Line {item['operator']}\n"
+            f"{cm['emoji']} <b>App:</b> {cm['name']}<br>"
+            f"🌍 <b>Region:</b> {plain_country_label(item['country_name'])}<br>"
+            f"📶 <b>Operator:</b> Line {item['operator']}<br>"
             f"💰 <b>Price:</b> <code>{price_label}</code>{disc_line}"
             "</blockquote>"
-            "<p>📌 <b>Zero-Risk Billing:</b> You are only charged if the OTP is delivered.</p>"
             "<blockquote>"
-            "🚨 <b>Terms & Conditions:</b>\n"
-            "• If no OTP arrives in time, cancel and try another line at <b>zero cost</b>.\n"
-            "• Always use a <b>VPN/Proxy</b> matching the number's region or a clean device.\n"
-            "• <b>No refund</b> once the OTP code has been delivered."
+            "📌 <b>Zero-Risk Billing</b><br>"
+            "• Charged only if the OTP is delivered<br>"
+            "• No OTP in time → cancel at <b>zero cost</b><br>"
+            "• Use a VPN/proxy matching the number's region"
             "</blockquote>"
-            "<p><i>⚠️ Tap <b>Accept & Reserve</b> to allocate your number immediately.</i></p>"
+            "<p>👇 <i>Tap <b>Accept &amp; Reserve</b> to get your number now.</i></p>"
         )
         kb = InlineKeyboardBuilder()
         kb.row(InlineKeyboardButton(text="✅ Accept & Reserve", callback_data=f"s3_final_buy:{str(item['_id'])}"))
@@ -974,15 +992,17 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             if "STATUS_OK:" in text:
                 otp_code = text.split(":")[1]
                 orders_col.update_one({"order_id": order_id}, {"$set": {"status": "completed", "otp": otp_code}})
-                kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="📋 Copy OTP Code", copy_text=CopyTextButton(text=otp_code))]])
+                kb = InlineKeyboardMarkup(inline_keyboard=[
+                    [InlineKeyboardButton(text="📋 Copy OTP Code", copy_text=CopyTextButton(text=otp_code))],
+                    [InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=intl_number(phone_number)))],
+                ])
                 success_text = (
                     f"<h2>✅ Order Completed</h2>"
                     f"<blockquote>"
-                    f"{cm['emoji']} <b>App:</b> {cm['name']}\n"
-                    f"📞 <b>Number:</b> <code>{phone_number}</code>\n"
+                    f"{cm['emoji']} <b>App:</b> {cm['name']}<br>"
+                    f"📞 <b>Number:</b> <code>{intl_number(phone_number)}</code><br>"
                     f"🔑 <b>OTP Code:</b> <code>{otp_code}</code>"
                     f"</blockquote>"
-                    f"<p><i>Tap the button below to copy your OTP code!</i></p>"
                 )
                 try:
                     await bot.edit_message_text(text=success_text, chat_id=user_id, message_id=msg_to_edit, parse_mode="HTML", reply_markup=kb)
@@ -992,9 +1012,9 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                 public_log = (
                     f"<h2>✅ New {cm['name']} Purchase</h2>"
                     f"<blockquote>"
-                    f"🌍 <b>Country:</b> {item['country_name']}\n"
-                    f"{cm['emoji']} <b>Application:</b> {cm['name']}\n"
-                    f"📞 <b>Number:</b> <code>{mask_phone(phone_number)}</code>\n"
+                    f"🌍 <b>Country:</b> {item['country_name']}<br>"
+                    f"{cm['emoji']} <b>Application:</b> {cm['name']}<br>"
+                    f"📞 <b>Number:</b> <code>{mask_phone(phone_number)}</code><br>"
                     f"🔑 <b>Code:</b> <code>••••</code>"
                     f"</blockquote>"
                     f"<p>{_s3_log_footer()}</p>"
@@ -1006,10 +1026,10 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                 admin_log = (
                     f"<h2>📢 Store Sale Alert ({cm['name']})</h2>"
                     f"<blockquote>"
-                    f"🌍 <b>Country:</b> {item['country_name']}\n"
-                    f"📞 <b>Number:</b> <code>{phone_number}</code>\n"
-                    f"🔑 <b>OTP:</b> <code>{otp_code}</code>\n"
-                    f"👤 <b>Buyer:</b> <code>{user_id}</code>\n"
+                    f"🌍 <b>Country:</b> {item['country_name']}<br>"
+                    f"📞 <b>Number:</b> <code>{intl_number(phone_number)}</code><br>"
+                    f"🔑 <b>OTP:</b> <code>{otp_code}</code><br>"
+                    f"👤 <b>Buyer:</b> <code>{user_id}</code><br>"
                     f"💵 <b>Price:</b> ₹{item['sell_price_inr']}"
                     f"</blockquote>"
                 )
@@ -1026,9 +1046,10 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             cancel_text = (
                 f"<h2>⚠️ Order Auto-Cancelled (Timeout)</h2>"
                 f"<blockquote>"
-                f"No OTP was received in time.\n"
+                f"No OTP was received in time.<br>"
                 f"💰 <b>Refunded:</b> <code>₹{refund_amount:.2f}</code>"
                 f"</blockquote>"
+                f"<p>🔁 <i>You can retry any route — nothing was charged.</i></p>"
             )
             try: await bot.edit_message_text(text=cancel_text, chat_id=user_id, message_id=msg_to_edit, parse_mode="HTML")
             except: await bot.send_message(user_id, cancel_text, parse_mode="HTML")
@@ -1088,21 +1109,21 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             "server": 3, "order_id": order_id, "status": "waiting", "created_at": datetime.utcnow()
         })
 
+        number_intl = intl_number(phone_number)
         kb = InlineKeyboardBuilder()
-        kb.row(InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=phone_number)))
+        kb.row(InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=number_intl)))
         kb.row(InlineKeyboardButton(text="📩 Get OTP", callback_data=f"s3_otp:{order_id}:{phone_number}"))
         kb.row(InlineKeyboardButton(text="🔄 Change Number", callback_data=f"s3_change:{order_id}:{item_id}"), InlineKeyboardButton(text="❌ Cancel", callback_data=f"s3_cancel:{order_id}:{item_id}"))
-        kb.row(InlineKeyboardButton(text="🔙 Back", callback_data=f"buy_server3:{item['category']}"))
+        kb.row(InlineKeyboardButton(text="📦 My Orders", callback_data="s3h:0"), InlineKeyboardButton(text="🔙 Back", callback_data=f"buy_server3:{item['category']}"))
         ui_text = (
-            f"<h2>🟢 {cm['emoji']} {cm['name']} Number Allocated</h2>"
+            f"<h2>🟢 {cm['emoji']} {cm['name']} — Number Ready</h2>"
             f"<blockquote>"
-            f"🌍 <b>Country:</b> {item['country_name']}\n"
-            f"📞 <b>Number:</b> <code>{phone_number}</code>\n"
-            f"🏷️ <b>Price:</b> <code>₹{inr_price:.2f}</code>\n"
-            f"💸 <b>Remaining Balance:</b> <code>₹{new_balance:.2f}</code>"
+            f"📞 <b>Number:</b> <code>{number_intl}</code><br>"
+            f"🌍 <b>Country:</b> {plain_country_label(item['country_name'])}<br>"
+            f"🏷️ <b>Price:</b> <code>₹{inr_price:.2f}</code><br>"
+            f"💸 <b>Balance:</b> <code>₹{new_balance:.2f}</code>"
             f"</blockquote>"
-            f"<p><i>⏳ Waiting for SMS OTP... Auto-polling is active.</i></p>"
-            f"<p>🔒 <b>Security Tip:</b> Use a VPN or proxy matching the region while registering.</p>"
+            f"<blockquote>⏳ <b>Waiting for SMS…</b><br>OTP auto-polling is active — the code will appear here.</blockquote>"
         )
         await status_msg.edit_text(ui_text, parse_mode="HTML", reply_markup=kb.as_markup())
         asyncio.create_task(auto_otp_checker_s3(user_id, order_id, phone_number, item_id, status_msg.message_id))
@@ -1121,16 +1142,16 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
         def render_otp(otp_code: str):
             cm = category_meta("wa")
             kb = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="📋 Copy OTP Code", copy_text=CopyTextButton(text=otp_code))]
+                [InlineKeyboardButton(text="📋 Copy OTP Code", copy_text=CopyTextButton(text=otp_code))],
+                [InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=intl_number(order.get('number', '')))),
+                 InlineKeyboardButton(text="📦 My Orders", callback_data="s3h:0")],
             ])
             text = (
                 f"<h2>✅ Order Completed</h2>"
                 f"<blockquote>"
-                f"{cm['emoji']} <b>App:</b> {cm['name']}\n"
-                f"📞 <b>Number:</b> <code>{order.get('number', '')}</code>\n"
+                f"📞 <b>Number:</b> <code>{intl_number(order.get('number', ''))}</code><br>"
                 f"🔑 <b>OTP Code:</b> <code>{otp_code}</code>"
                 f"</blockquote>"
-                f"<p><i>Tap the button below to copy your OTP code!</i></p>"
             )
             return text, kb
 

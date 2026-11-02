@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import time
 from aiogram import types
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
@@ -35,11 +36,26 @@ DEFAULT_FORCE_SUB_CHANNELS = [
 ]
 
 
-def _get_force_sub_doc() -> dict:
+# Small caches: the force-sub config and verified memberships were being read
+# from Mongo / Telegram on every single /start and Back tap.
+_DOC_CACHE: dict = {"t": 0.0, "doc": None}
+_DOC_TTL = float(os.getenv("FORCE_SUB_CONFIG_TTL", "10"))
+_JOIN_CACHE: dict[int, float] = {}
+_JOIN_TTL = float(os.getenv("FORCE_SUB_CACHE_TTL", "120"))
+
+
+def _find_force_sub_doc():
     try:
-        doc = settings_col.find_one({"_id": "force_sub_config"})
+        return settings_col.find_one({"_id": "force_sub_config"})
     except Exception:
-        doc = None
+        return None
+
+
+def _get_force_sub_doc() -> dict:
+    now = time.time()
+    if _DOC_CACHE["doc"] is not None and now - _DOC_CACHE["t"] < _DOC_TTL:
+        return _DOC_CACHE["doc"]
+    doc = _find_force_sub_doc()
     if not doc:
         doc = {
             "_id": "force_sub_config",
@@ -54,6 +70,7 @@ def _get_force_sub_doc() -> dict:
             )
         except Exception:
             pass
+    _DOC_CACHE.update(t=time.time(), doc=doc)
     return doc
 
 
@@ -136,6 +153,11 @@ async def check_join(client, event) -> bool:
         return True
 
     user_id = event if isinstance(event, int) else event.from_user.id
+    # A verified user stays verified for a short while: the join gate was
+    # calling get_chat_member on every single button press.
+    cached_ok = _JOIN_CACHE.get(user_id)
+    if cached_ok is not None and time.time() - cached_ok < _JOIN_TTL:
+        return True
     all_joined = True
     for ch in channels:
         try:
@@ -167,6 +189,9 @@ async def check_join(client, event) -> bool:
             break
 
     if all_joined:
+        if len(_JOIN_CACHE) > 20000:
+            _JOIN_CACHE.clear()
+        _JOIN_CACHE[user_id] = time.time()
         return True
 
     if not isinstance(event, int):

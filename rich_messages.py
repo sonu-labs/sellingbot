@@ -49,10 +49,15 @@ except ImportError:  # pragma: no cover
 log = logging.getLogger("tga.rich")
 
 # Explicit brand/feature custom emoji IDs requested by owner
+# Bot ka "main" premium emoji: dashboard, welcome header aur log footer (tg_icon).
+BOT_BRAND_EMOJI_ID = "5071058265660457858"
 TELEGRAM_EMOJI_ID = "5866355487255039002"
 WHATSAPP_EMOJI_ID = "5935973359480213803"
 API_DOCS_EMOJI_ID = "4994749624662098557"
 UPI_EMOJI_ID = "6152069549442208798"
+# Pagination arrows (Next / Previous) requested by owner
+NEXT_ARROW_EMOJI_ID = "5807453545548487345"
+PREV_ARROW_EMOJI_ID = "5877629862306385808"
 
 # One global money rate for the whole bot: $1 = ₹100.
 # Every USD/USDT -> INR conversion (prices, balances, display currency)
@@ -61,8 +66,8 @@ USD_TO_INR = 100.0
 
 
 def tg_icon(alt: str = "✈️") -> str:
-    """Return a Rich/HTML Telegram custom emoji tag."""
-    return f'<tg-emoji emoji-id="{TELEGRAM_EMOJI_ID}">{alt}</tg-emoji>'
+    """Return the bot's main brand Premium emoji tag (dashboard, headers, footer)."""
+    return f'<tg-emoji emoji-id="{BOT_BRAND_EMOJI_ID}">{alt}</tg-emoji>'
 
 
 def wa_icon(alt: str = "💬") -> str:
@@ -154,8 +159,14 @@ _OWNER_CUSTOM_EMOJI_IDS: dict[str, str] = {
     "🟡": "5915735340437474837",   # Yellow status dot
     "📘": API_DOCS_EMOJI_ID,       # API Docs icon
     "📚": API_DOCS_EMOJI_ID,
-    "✈️": TELEGRAM_EMOJI_ID,
-    "✈": TELEGRAM_EMOJI_ID,
+    "✈️": BOT_BRAND_EMOJI_ID,      # Bot main brand emoji
+    "✈": BOT_BRAND_EMOJI_ID,
+    "▶️": NEXT_ARROW_EMOJI_ID,     # Next page
+    "▶": NEXT_ARROW_EMOJI_ID,
+    "◀️": PREV_ARROW_EMOJI_ID,     # Previous page
+    "◀": PREV_ARROW_EMOJI_ID,
+    "➡️": NEXT_ARROW_EMOJI_ID,
+    "➡": NEXT_ARROW_EMOJI_ID,
 }
 
 # Symbols that must remain plain Unicode characters (per owner request: "◍➔ ➜ → ← Ye sa aisa he rendo")
@@ -609,7 +620,13 @@ def premium_button(
     # Secondary detection for buttons without a leading emoji
     if not custom_id:
         lower = stripped_text.lower()
-        if button.copy_text is not None or lower.startswith("copy "):
+        # Pagination arrows (‹ Previous / More › / Next / Prev) keep the owner
+        # supplied Premium arrow IDs even when the label has no emoji character.
+        if lower.startswith(("‹", "<", "prev", "back to page")) or lower.startswith("previous"):
+            custom_id = PREV_ARROW_EMOJI_ID
+        elif lower.startswith(("›", ">", "next", "more", "more ›")):
+            custom_id = NEXT_ARROW_EMOJI_ID
+        elif button.copy_text is not None or lower.startswith("copy "):
             custom_id = EMOJI_IDS.get("📄")
         elif "get otp" in lower or "get code" in lower or "login code" in lower:
             custom_id = EMOJI_IDS.get("✉️")
@@ -628,7 +645,12 @@ def premium_button(
     # Remove every emoji character from the visible label (the Premium icon
     # above carries it now) and collapse the leftover spacing.
     cleaned_text = strip_plain_emoji(stripped_text)
-    cleaned_text = re.sub(r"\s+", " ", cleaned_text).strip(" ·-") or "•"
+    cleaned_text = re.sub(r"\s+", " ", cleaned_text).strip(" ·-")
+    # Drop the typographic arrow characters from the visible label — the
+    # Premium arrow icon above already shows the direction.
+    cleaned_text = re.sub(r"^[‹<>»]+\s*", "", cleaned_text)
+    cleaned_text = re.sub(r"\s*[›<>«]+$", "", cleaned_text).strip()
+    cleaned_text = cleaned_text or "•"
     updates["text"] = convert_currency(cleaned_text, currency)
     return button.model_copy(update=updates)
 

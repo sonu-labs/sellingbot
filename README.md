@@ -4,7 +4,11 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 
 ## Highlights
 
+- **All Countries stays responsive**: the full ~200-country scan warms up in the background with adaptive provider back-off, so the All-Countries page shows top regions instantly instead of failing with “Route Busy”
 - **Native Telegram Rich Messages** (Bot API 10.3) for text, edits and media blocks, with automatic classic fallback
+- **Bot main Premium emoji** (`5071058265660457858`) in the dashboard, headers and log footer, with owner-set Premium icons for the first-page apps (Facebook, Amazon, Discord, Netflix, Snapchat, Microsoft, Apple, Uber, PayPal, Spotify, Steam, Reddit, Tinder) and dedicated **Next / Previous** arrow emoji IDs for pagination
+- **Order history everywhere**: `📦 My Orders` in All-Apps OTP (Server 3), Server 4 and Server 2 — copy the number again, or **re-receive the OTP from the number's provider session** while it is still active/refunded status per order
+- **`/ping`** reports live bot speed (Telegram API, database, event-loop lag, handler timings) with a FAST / NORMAL / SLOW badge
 - **Premium custom emoji only** in message text, media captions and buttons, loaded from the bundled `EMOJI_IDS` packs — emojis without a Premium ID (flags, etc.) are automatically replaced with a Premium fallback, and callback toasts (which cannot carry custom emoji) are shown without emoji. The one exception is **country lists**: country buttons are plain country names with no per-country Premium icon (every other button keeps its Premium icon)
 - Bot username is admin-configurable: set `BOT_USERNAME` in the env and it appears in every log message/footer; leave it empty and the bot automatically resolves its own username from Telegram (`get_me`) at startup. Channel usernames also come from the same env vars (`UPDATES_CHANNEL`, `SALES_LOG_CHANNEL`) everywhere. Log-channel posts use Premium custom emoji (including the branded footer)
 - **$1 = ₹100** everywhere: Server 2 / Server 3 prices, wallet USD display, display-currency conversion and USDT/crypto deposits all use the same 100 rate
