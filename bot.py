@@ -60,6 +60,7 @@ from mustjoin import (
     get_force_sub_channels,
     is_force_sub_enabled,
     toggle_force_sub,
+    prime_force_sub_cache,
     add_force_sub_channel,
     remove_force_sub_channel,
 )
@@ -98,10 +99,27 @@ from branding import (
     resolve_bot_username,
 )
 from i18n import LANGUAGES, CURRENCIES, tr, format_balance, language_name
+from perf_cache import cached_db
 
 # ================= MongoDB Setup =================
-client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=15000)
-db = client["TGAStoreBot"]
+# PyMongo is synchronous: every read blocks the whole event loop (and every
+# user) for a full network round-trip. Tuning keeps a stalled socket from
+# freezing the bot, and the cached `users` collection removes the per-tap
+# duplicate reads of the same user document.
+client = MongoClient(
+    MONGO_URI,
+    serverSelectionTimeoutMS=5000,
+    connectTimeoutMS=5000,
+    socketTimeoutMS=15000,
+    maxPoolSize=int(os.getenv("MONGO_MAX_POOL", "50")),
+    retryWrites=True,
+)
+_raw_db = client["TGAStoreBot"]
+db = cached_db(
+    _raw_db,
+    collections=os.getenv("DB_CACHE_COLLECTIONS", "users"),
+    ttl=float(os.getenv("DB_CACHE_TTL", "2.5")),
+)
 users_col = db["users"]
 orders_col = db["orders"]
 countries_col = db["countries"]
@@ -272,6 +290,85 @@ def remove_admin_id(uid: int) -> tuple[bool, str]:
 sync_admin_ids()
 
 
+_SETTINGS_DOCS = (
+    ("server_config", "server_config"),
+    ("bot_features_raw", "bot_features"),
+    ("admin_config", "admin_config"),
+    ("force_sub_config", "force_sub_config"),
+)
+
+
+# Indexes for the queries used by every menu (Account counters, history,
+# admin lists). Creating them once at boot keeps those queries fast forever;
+# without them Mongo scans whole collections.
+_INDEX_PLAN = (
+    ("users", [("referred_by", 1)]),
+    ("users", [("banned", 1)]),
+    ("orders", [("user_id", 1), ("created_at", -1)]),
+    ("orders", [("user_id", 1), ("server", 1), ("created_at", -1)]),
+    ("orders", [("status", 1), ("created_at", -1)]),
+)
+
+
+async def prepare_indexes() -> None:
+    """Create the hot-path indexes in a worker thread (idempotent)."""
+    def _run():
+        for collection_name, keys in _INDEX_PLAN:
+            try:
+                _raw_db[collection_name].create_index(keys, background=True)
+            except Exception as exc:
+                print(f"[startup] index {collection_name} {keys} skipped: {exc!r}", flush=True)
+
+    try:
+        await asyncio.to_thread(_run)
+    except Exception as exc:
+        print(f"[startup] index preparation skipped: {exc!r}", flush=True)
+
+
+async def settings_refresh_loop() -> None:
+    """Keep the hot settings caches warm from a worker thread.
+
+    Without this, every cache expiry made the *first* update after it do a
+    synchronous Mongo read inside the middleware — blocking the loop (and all
+    users) for one full round-trip. Refreshing every 2 s means the read never
+    happens on a user's update at all.
+    """
+    while True:
+        for cache_key, doc_id in _SETTINGS_DOCS:
+            try:
+                doc = await asyncio.to_thread(settings_col.find_one, {"_id": doc_id})
+            except Exception:
+                continue
+            _cache_store[cache_key] = (time.time(), doc or {})
+            if cache_key == "force_sub_config" and doc:
+                # Force-sub config is read on every /start: keep its own cache
+                # warm too so the hot path never touches Mongo.
+                try:
+                    prime_force_sub_cache(doc)
+                except Exception:
+                    pass
+        try:
+            await asyncio.sleep(float(os.getenv("SETTINGS_REFRESH_EVERY", "2")))
+        except asyncio.CancelledError:  # pragma: no cover - shutdown
+            raise
+        except Exception:
+            await asyncio.sleep(5)
+
+
+async def is_user_banned(user_id: int) -> bool:
+    """Ban flag without blocking the event loop.
+
+    The ``users`` collection is wrapped by :mod:`perf_cache`, so a repeated
+    check is served from memory; a real read runs in the default executor, so a
+    slow Mongo round-trip can never freeze every user's updates.
+    """
+    try:
+        doc = await asyncio.to_thread(users_col.find_one, {"_id": user_id})
+    except Exception:
+        return False
+    return bool(doc and doc.get("banned", False))
+
+
 class BanCheckMiddleware(BaseMiddleware):
     async def __call__(
         self,
@@ -283,8 +380,7 @@ class BanCheckMiddleware(BaseMiddleware):
         if user:
             sync_admin_ids()
             if user.id not in ADMIN_IDS:
-                user_doc = users_col.find_one({"_id": user.id})
-                if user_doc and user_doc.get("banned", False):
+                if await is_user_banned(user.id):
                     if isinstance(event, Message):
                         await event.answer(
                             "<h2>🚫 Account Suspended</h2>"
@@ -1021,7 +1117,7 @@ async def cmd_start(m: Message):
     user = users_col.find_one({"_id": m.from_user.id})
 
     if not user:
-        user_data = {
+        user = {
             "_id": m.from_user.id,
             "username": m.from_user.username or None,
             "balance": 0.0,
@@ -1029,8 +1125,8 @@ async def cmd_start(m: Message):
             "referral_rewarded": False,
         }
         if referred_by and referred_by != m.from_user.id:
-            user_data["referred_by"] = referred_by
-        users_col.insert_one(user_data)
+            user["referred_by"] = referred_by
+        users_col.insert_one(user)
         try:
             await bot.send_message(
                 ADMINLOG,
@@ -1044,7 +1140,8 @@ async def cmd_start(m: Message):
 
     # First-time onboarding: language, then currency. Existing users without
     # preferences are migrated through the same one-time screen.
-    user = users_col.find_one({"_id": m.from_user.id}) or {}
+    # (`user` already holds this document — no second round-trip.)
+    user = user or {}
     if not user.get("language"):
         await m.answer(
             "<h2>Welcome to TGA Store | API</h2><p>Please choose your language.</p>",
@@ -2051,9 +2148,14 @@ async def s2_history(cq: CallbackQuery):
         page = 0
     await cq.answer()
     query = {"user_id": cq.from_user.id, "server": {"$in": [2, "2"]}}
+
+    def _load_history():
+        return list(orders_col.find(query).sort("created_at", -1)
+                    .skip(page * S2_HISTORY_PER_PAGE).limit(S2_HISTORY_PER_PAGE + 1))
+
     try:
-        orders = list(orders_col.find(query).sort("created_at", -1)
-                      .skip(page * S2_HISTORY_PER_PAGE).limit(S2_HISTORY_PER_PAGE + 1))
+        # Blocking driver -> worker thread (never freeze the loop for others).
+        orders = await asyncio.to_thread(_load_history)
     except Exception:
         orders = []
     has_next = len(orders) > S2_HISTORY_PER_PAGE
@@ -4121,6 +4223,17 @@ async def cmd_ping(msg: Message):
     await asyncio.sleep(0.1)
     loop_lag_ms = max(0.0, (time.perf_counter() - t2) * 1000.0 - 100.0)
 
+    # How much of the hot user reads were served from memory (no Mongo trip).
+    try:
+        cache_stats = db.cached() if hasattr(db, "cached") else {}
+    except Exception:
+        cache_stats = {}
+    users_cache = cache_stats.get("users") or {}
+    cache_line = (
+        f"💾 <b>DB cache:</b> <code>{users_cache.get('hit_rate', 0) * 100:.0f}%</code> "
+        f"<i>({users_cache.get('hits', 0)} hits / {users_cache.get('misses', 0)} misses)</i>"
+    )
+
     samples = _PERF["handler_ms"]
     avg_handler = sum(samples) / len(samples) if samples else 0.0
     worst_handler = max(samples) if samples else 0.0
@@ -4138,7 +4251,8 @@ async def cmd_ping(msg: Message):
         f"📡 <b>Database:</b> {db_line}<br>"
         f"🛰️ <b>Event loop lag:</b> <code>{loop_lag_ms:.0f} ms</code><br>"
         f"💓 <b>Avg handler:</b> <code>{avg_handler:.0f} ms</code> · "
-        f"worst <code>{worst_handler:.0f} ms</code>"
+        f"worst <code>{worst_handler:.0f} ms</code><br>"
+        f"{cache_line}"
         "</blockquote>"
         "<blockquote>"
         f"🕒 <b>Uptime:</b> <code>{hours}h {minutes}m {seconds}s</code><br>"
@@ -4166,23 +4280,30 @@ async def callback_stats(cq: CallbackQuery):
     user = users_col.find_one({"_id": cq.from_user.id}) or get_or_create_user(cq.from_user.id, cq.from_user.username)
     disc = get_user_discount(user)
 
-    # Live counters (cheap indexed queries, one round each)
-    try:
-        total_orders = orders_col.count_documents({"user_id": cq.from_user.id})
-    except Exception:
-        total_orders = 0
-    try:
+    # Live counters — three queries, run together in worker threads so the
+    # Account screen never blocks the event loop for other users.
+    def _count_orders() -> int:
+        return orders_col.count_documents({"user_id": cq.from_user.id})
+
+    def _sum_spent() -> float:
         spent_doc = list(orders_col.aggregate([
             {"$match": {"user_id": cq.from_user.id}},
             {"$group": {"_id": None, "total": {"$sum": "$price"}}},
         ]))
-        total_spent = float(spent_doc[0]["total"]) if spent_doc else 0.0
-    except Exception:
-        total_spent = 0.0
-    try:
-        referrals = users_col.count_documents({"referred_by": cq.from_user.id})
-    except Exception:
-        referrals = 0
+        return float(spent_doc[0]["total"]) if spent_doc else 0.0
+
+    def _count_referrals() -> int:
+        return users_col.count_documents({"referred_by": cq.from_user.id})
+
+    total_orders, total_spent, referrals = await asyncio.gather(
+        asyncio.to_thread(_count_orders),
+        asyncio.to_thread(_sum_spent),
+        asyncio.to_thread(_count_referrals),
+        return_exceptions=True,
+    )
+    total_orders = total_orders if isinstance(total_orders, int) else 0
+    total_spent = total_spent if isinstance(total_spent, float) else 0.0
+    referrals = referrals if isinstance(referrals, int) else 0
 
     currency_code = str(user.get("currency", "INR") or "INR").upper()
     currency_label = "USD ($)" if currency_code == "USD" else "INR (₹)"
@@ -7478,6 +7599,8 @@ async def main():
         except Exception as exc:
             print(f"Could not set admin commands for {admin_id}: {exc}")
     start_auto_sweeper()  # launches the UPI/FamPay background auto-verify loop
+    settings_task = asyncio.create_task(settings_refresh_loop(), name="settings-refresher")
+    asyncio.create_task(prepare_indexes(), name="index-preparation")
     SMM_BACKGROUND_TASK = asyncio.create_task(smm_background_task(), name="smm-order-status-checker")
 
     otp_task = None
@@ -7491,6 +7614,8 @@ async def main():
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        settings_task.cancel()
+        await asyncio.gather(settings_task, return_exceptions=True)
         if otp_task:
             otp_task.cancel()
             await asyncio.gather(otp_task, return_exceptions=True)

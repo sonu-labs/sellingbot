@@ -1720,30 +1720,51 @@ def register_otp_handlers(*, dp, bot, db, users_col, api_key, rate, markup=0, se
         except Exception:
             log.warning("OTP catalog warm-up skipped (details suppressed)")
 
+    async def _prepare_indexes():
+        """Create the OTP indexes once per process (never inside the poll loop).
+
+        These were re-created on every 30 s cycle: four blocking round-trips
+        that froze the event loop (and every user) twice a minute.
+        """
+        def _run():
+            views.create_index("created_at", expireAfterSeconds=86400)
+            orders.create_index([("user_id", 1), ("created_at", -1)])
+            orders.create_index([("status", 1), ("created_at", -1)])
+            catalog_col.create_index("fetched_at", expireAfterSeconds=86400)
+
+        try:
+            await asyncio.to_thread(_run)
+        except Exception:
+            log.warning("OTP index preparation skipped (details suppressed)")
+
+    async def _pollable_orders():
+        """Waiting/refunding orders, read off the event loop."""
+        # A crash between wallet debit and the provider response leaves an
+        # order in "allocating". Surface it for admin reconciliation — never
+        # auto-refund or blind-retry, because the provider may have allocated
+        # (and charged for) a number.
+        def _run():
+            stale_before = datetime.utcnow() - timedelta(minutes=10)
+            orders.update_many(
+                {"status": "allocating", "created_at": {"$lt": stale_before}},
+                {"$set": {"status": "review", "review_reason": "stale_allocating", "updated_at": datetime.utcnow()}},
+            )
+            return list(orders.find({"status": {"$in": ["waiting", "refunding"]}}))
+
+        return await asyncio.to_thread(_run)
+
     async def worker():
         # Persistent orders survive restarts; polling is not attached to a message.
+        await _prepare_indexes()
         await warm_catalog()
         while True:
             try:
-                views.create_index("created_at", expireAfterSeconds=86400)
-                orders.create_index([("user_id", 1), ("created_at", -1)])
-                orders.create_index([("status", 1), ("created_at", -1)])
-                catalog_col.create_index("fetched_at", expireAfterSeconds=86400)
-                # A crash between wallet debit and the provider response
-                # leaves an order in "allocating".  Surface it for admin
-                # reconciliation — never auto-refund or blind-retry, because
-                # the provider may have allocated (and charged for) a number.
-                stale_before = datetime.utcnow() - timedelta(minutes=10)
-                orders.update_many(
-                    {"status": "allocating", "created_at": {"$lt": stale_before}},
-                    {"$set": {"status": "review", "review_reason": "stale_allocating", "updated_at": datetime.utcnow()}},
-                )
-                for order in orders.find({"status": {"$in": ["waiting", "refunding"]}}):
+                for order in await _pollable_orders():
                     async with locks.setdefault(order["user_id"], asyncio.Lock()):
-                        current = orders.find_one({"_id": order["_id"]})
+                        current = await asyncio.to_thread(orders.find_one, {"_id": order["_id"]})
                         try:
                             await refresh(current, datetime.utcnow() - current["created_at"] > timedelta(minutes=20))
-                            updated = orders.find_one({"_id": order["_id"]})
+                            updated = await asyncio.to_thread(orders.find_one, {"_id": order["_id"]})
                             if updated["status"] != current["status"]:
                                 text = "OTP received! Open My OTP Orders to copy it." if updated["status"] == "completed" else "OTP order cancelled. Wallet refunded."
                                 await bot.send_message(order["user_id"], text, reply_markup=keyboard([[button("📦 View Order", f"otp:check:{order['_id']}")]]))

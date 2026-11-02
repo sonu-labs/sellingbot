@@ -11,6 +11,7 @@ import html
 import json
 import logging
 import re
+import time
 from pathlib import Path
 from typing import Any
 
@@ -827,6 +828,53 @@ def _common_rich_send(method: Any, rich_message: InputRichMessage, currency: str
     )
 
 
+# ---------------------------------------------------------------------
+# Rich Message circuit breaker
+# If the connected Bot API server cannot handle sendRichMessage (older
+# self-hosted builds, "method not found", invalid rich payload …), every
+# message used to cost TWO requests: the failing rich attempt plus the classic
+# retry. That doubled latency for every user. After a hard rejection we skip
+# rich messages for a cooling-down window and recover automatically.
+# ---------------------------------------------------------------------
+_RICH_STATE: dict[str, float] = {"disabled_until": 0.0, "failures": 0.0}
+_RICH_COOLDOWN_BASE = 30.0
+_RICH_COOLDOWN_MAX = 900.0
+_CRITICAL_RICH_ERRORS = (
+    "method not found", "unknown method", "not found", "not supported",
+    "unsupported", "rich_message", "rich message", "can't parse",
+)
+
+
+def rich_messages_available() -> bool:
+    """True while Rich Messages are supported (and not cooling down)."""
+    if SendRichMessage is None or InputRichMessage is None:
+        return False
+    return time.time() >= _RICH_STATE["disabled_until"]
+
+
+def note_rich_failure(exc: Exception | str) -> bool:
+    """Disable Rich Messages briefly when the server clearly rejects them.
+
+    Returns ``True`` when the breaker tripped. Formatting-only failures (bad
+    HTML in one message) do NOT trip it — those fall back per message.
+    """
+    text = str(exc).lower()
+    if not any(key in text for key in _CRITICAL_RICH_ERRORS):
+        return False
+    _RICH_STATE["failures"] += 1
+    cooldown = min(_RICH_COOLDOWN_MAX, _RICH_COOLDOWN_BASE * _RICH_STATE["failures"])
+    _RICH_STATE["disabled_until"] = time.time() + cooldown
+    log.warning(
+        "Rich Messages disabled for %.0fs after API rejection (%s)", cooldown, exc
+    )
+    return True
+
+
+def reset_rich_breaker() -> None:
+    _RICH_STATE["disabled_until"] = 0.0
+    _RICH_STATE["failures"] = 0.0
+
+
 def _upgrade_method(method: Any, currency: str | None = None) -> Any:
     # Callback toasts/alerts cannot carry Premium custom emoji (the Bot API
     # has no entities/custom-emoji field for answerCallbackQuery), so strip
@@ -838,7 +886,7 @@ def _upgrade_method(method: Any, currency: str | None = None) -> Any:
             cleaned = re.sub(r"\s+", " ", cleaned).strip() or "Done"
             return method.model_copy(update={"text": cleaned})
         return method
-    if SendRichMessage is None or InputRichMessage is None:
+    if not rich_messages_available():
         updates: dict[str, Any] = {"reply_markup": premium_markup(getattr(method, "reply_markup", None), currency)}
         if isinstance(method, (SendMessage, EditMessageText)):
             updates["text"] = to_classic_html(
@@ -993,6 +1041,7 @@ class RichBot(Bot):
                         if _NON_RICH_BAD_REQUEST_RE.search(str(inner_exc)):
                             raise
             # Keep the complete old behavior as a compatibility/error fallback.
+            note_rich_failure(exc)
             log.warning("Rich message rejected; using classic fallback: %s", exc)
             updates: dict[str, Any] = {"reply_markup": premium_markup(method.reply_markup, currency)}
             if isinstance(method, (SendMessage, EditMessageText)):
