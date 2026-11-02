@@ -907,7 +907,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             f"<h2>{cm['emoji']} {cm['name']} — Choose Country</h2>"
             "<blockquote>"
             f"🌍 <b>Regions available:</b> <code>{len(countries)}</code><br>"
-            "⚡ Instant SMS delivery · 🔄 Re-receive OTP · ♻️ Auto refund if no code arrives"
+            "⚡ Instant SMS delivery · 🔄 Receive OTP · ♻️ Auto refund if no code arrives"
             "</blockquote>"
             "<blockquote>👇 <b>Select a region</b> to see live routes and prices.</blockquote>"
         )
@@ -1080,7 +1080,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
 
         await cq.answer("⏳ Reserving your number...")
         status_msg = await cq.message.edit_text(
-            "<h2>⏳ Allocating Number...</h2><p><i>Connecting to Server 3 and reserving your line...</i></p>",
+            "<h2>⏳ Allocating Number...</h2><p><i>Connecting to Server and reserving your line...</i></p>",
             parse_mode="HTML",
         )
         api_bal = await get_tempora_balance()
@@ -1561,7 +1561,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             await log_admin(f"⚠️ <b>LZT Search Failed</b> (status {status}): {'; '.join(errs)}", data)
             kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back", callback_data="s3tg_open")]])
             return await cq.message.edit_text(
-                f"<h2>❌ Could Not Fetch Listings</h2><blockquote><code>{escape('; '.join(errs))}</code></blockquote>",
+                f"<h2>❌ Could Not Fetch Listings</h2>",
                 parse_mode="HTML",
                 reply_markup=kb,
             )
