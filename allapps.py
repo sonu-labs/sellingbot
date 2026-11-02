@@ -120,14 +120,143 @@ _s3_operator_cache = {}    # (sid, cid) -> {t, cname, rows}
 def _cache_fresh(entry, ttl):
     return bool(entry) and (time.time() - float(entry.get("t", 0))) < ttl
 
+# ---------------------------------------------------------------------
+# Stale-while-revalidate country snapshots
+# A live scan covers ~200 countries and the provider throttles bursts, so the
+# country list is ALWAYS rendered from the best snapshot we already know
+# (fresh, stale, or restored from Mongo after a restart) and refreshed in the
+# background. This is what stops the list from collapsing into
+# "⚠️ Route Busy" whenever the provider answers ERROR / TOO_MANY_REQUESTS.
+# ---------------------------------------------------------------------
+STALE_SNAPSHOT_TTL = int(os.getenv("S3_STALE_SNAPSHOT_TTL", str(24 * 3600)))
+WARM_COOLDOWN = int(os.getenv("S3_WARM_COOLDOWN", "45"))
+WARM_MAX_BACKOFF = int(os.getenv("S3_WARM_MAX_BACKOFF", "600"))
+SNAPSHOT_PERSIST_EVERY = int(os.getenv("S3_SNAPSHOT_PERSIST_SECONDS", "180"))
+_s3_last_good = {}          # sid -> {t, rows, names}
+_s3_warming = set()         # sids with a background full scan in flight
+_s3_warm_try = {}           # sid -> last warm attempt (wall clock)
+_s3_warm_fail = {}          # sid -> consecutive warm failures (backoff)
+_s3_persisted_at = {}       # sid -> last Mongo write
+_s3_snapshot_coll = None    # Mongo collection, bound in register_server3_handlers
+
+
+def _merge_rows(old_rows, new_rows):
+    """Combine the previous snapshot with a fresh scan.
+
+    A scan that covered most of what we already knew is authoritative, so
+    countries that just went out of stock disappear instead of showing stale
+    stock. A much smaller scan means the provider throttled us: then the two
+    are merged (newer row wins per country+operator) so the list never shrinks.
+    """
+    old_rows = old_rows or []
+    new_rows = new_rows or []
+    if not old_rows:
+        return list(new_rows)
+    if not new_rows:
+        return list(old_rows)
+    if len(new_rows) >= max(3, int(len(old_rows) * 0.6)):
+        return list(new_rows)
+    merged = {}
+    for r in old_rows:
+        merged[(str(r.get("country_id")), str(r.get("operator")))] = r
+    for r in new_rows:
+        merged[(str(r.get("country_id")), str(r.get("operator")))] = r
+    return list(merged.values())
+
+
+def remember_snapshot(sid, rows, names=None):
+    """Keep the richest snapshot seen so far — a throttled scan never shrinks it."""
+    if not rows:
+        return
+    prev = _s3_last_good.get(sid) or {}
+    _s3_last_good[sid] = {
+        "t": time.time(),
+        "rows": _merge_rows(prev.get("rows"), rows),
+        "names": {**(prev.get("names") or {}), **(names or {})},
+    }
+
+
+def snapshot_payload(sid):
+    """Best-known ``(rows, names)`` for ``sid`` without a single provider call."""
+    for key in ((sid, True), (sid, False)):
+        entry = _s3_offer_cache.get(key)
+        if entry and entry.get("rows"):
+            return entry["rows"], entry.get("names") or {}
+    good = _s3_last_good.get(sid)
+    if good and good.get("rows") and time.time() - float(good.get("t") or 0) < STALE_SNAPSHOT_TTL:
+        return good["rows"], good.get("names") or {}
+    cached = client.cached_offers(sid)
+    if cached:
+        return cached, {}
+    return None
+
+
+async def restore_snapshot(sid):
+    """Load the snapshot persisted by an earlier process → instant after a restart."""
+    if _s3_snapshot_coll is None or (_s3_last_good.get(sid) or {}).get("rows"):
+        return
+    try:
+        doc = await asyncio.to_thread(_s3_snapshot_coll.find_one, {"_id": f"s3:{sid}"})
+    except Exception:
+        return
+    if doc and doc.get("rows"):
+        _s3_last_good[sid] = {
+            "t": float(doc.get("t") or 0),
+            "rows": [dict(r) for r in doc["rows"]],
+            "names": dict(doc.get("names") or {}),
+        }
+
+
+async def persist_snapshot(sid, force=False):
+    """Store the snapshot in Mongo (throttled) so a redeploy/restart stays instant."""
+    if _s3_snapshot_coll is None:
+        return
+    good = _s3_last_good.get(sid) or {}
+    if not good.get("rows"):
+        return
+    if not force and time.time() - float(_s3_persisted_at.get(sid, 0)) < SNAPSHOT_PERSIST_EVERY:
+        return
+    _s3_persisted_at[sid] = time.time()
+    payload = {
+        "_id": f"s3:{sid}",
+        "t": good.get("t") or time.time(),
+        "rows": [dict(r) for r in good["rows"]],
+        "names": dict(good.get("names") or {}),
+    }
+    try:
+        await asyncio.to_thread(
+            _s3_snapshot_coll.update_one,
+            {"_id": payload["_id"]},
+            {"$set": payload},
+            True,
+        )
+    except Exception as exc:
+        print(f"[server3] snapshot persist {sid} skipped: {exc!r}")
+
+
 async def cached_service_offers(sid, full=False, force=False):
     key = (sid, bool(full))
     entry = _s3_offer_cache.get(key)
     if not force and _cache_fresh(entry, RATE_CACHE_TTL):
         return entry["rows"], entry["names"]
-    rows = await client.service_offers(sid, full=full, force=force)
-    names = await client.countries()
+    try:
+        rows = await client.service_offers(sid, full=full, force=force)
+        names = await client.countries()
+    except ProviderUnavailable:
+        # The scan published whatever it managed to read before the provider
+        # throttled it; use that instead of failing the whole screen.
+        partial = client.cached_offers(sid)
+        if not partial:
+            raise
+        try:
+            names = await client.countries()
+        except Exception:
+            names = {}
+        remember_snapshot(sid, partial, names)
+        return partial, names
     _s3_offer_cache[key] = {"t": time.time(), "rows": rows, "names": names}
+    remember_snapshot(sid, rows, names)
+    await persist_snapshot(sid)
     return rows, names
 
 _co_refreshing = set()
@@ -140,6 +269,14 @@ def _rows_from_offer_cache(sid, cid):
         rows = [dict(r) for r in e["rows"] if str(r.get("country_id")) == str(cid)]
         if rows:
             return rows, e["names"]
+    # Second chance: the stale-while-revalidate snapshot (used for the country
+    # list) also holds per-country rows, so tapping a country stays instant
+    # even while the provider is throttling the live scan.
+    good = _s3_last_good.get(sid) or {}
+    if good.get("rows") and time.time() - float(good.get("t") or 0) < STALE_SNAPSHOT_TTL:
+        rows = [dict(r) for r in good["rows"] if str(r.get("country_id")) == str(cid)]
+        if rows:
+            return rows, good.get("names") or {}
     return None
 
 def co_ready(sid, cid):
@@ -189,6 +326,12 @@ def clear_s3_rate_cache(sid=None, cid=None):
     if sid is None:
         _s3_offer_cache.clear()
         _s3_operator_cache.clear()
+        # Full reset (tests/admin refresh-all): drop the stale-while-revalidate
+        # snapshots too. A single-service refresh keeps them on purpose, so a
+        # throttled provider still has something to show.
+        _s3_last_good.clear()
+        _s3_warm_fail.clear()
+        _s3_warm_try.clear()
         return
     for key in list(_s3_offer_cache):
         if key[0] == sid:
@@ -529,7 +672,12 @@ def short(n: float) -> str:
 
 # =====================================================================
 def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_col, is_admin_func, fmt_curr_func):
+    global _s3_snapshot_coll
     s3_settings = db["server3_settings"]
+    try:
+        _s3_snapshot_coll = db["s3_snapshots"]
+    except Exception:
+        _s3_snapshot_coll = None
     otp_settings_col = db["settings"]
     tasks_col = db["server3_tasks"]
     _bg = set()
@@ -1040,9 +1188,13 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             [btn("⬅️ Back", back_cb)],
         ])
 
+    # Only shown when a screen has NOTHING saved to fall back on (first ever
+    # open while the provider is throttling). Every later view is served from
+    # the saved snapshot, so users no longer see this instead of countries.
     BUSY_TXT = (
-        "<h2>⚠️ Route Busy</h2>"
-        "<blockquote>Live rates are temporarily unavailable. Nothing was charged — tap Retry in a moment.</blockquote>"
+        "<h2>⏳ Rates Are Warming Up</h2>"
+        "<blockquote>Live rates are briefly busy. Nothing was charged — tap <b>Retry</b> "
+        "in a moment and every country will load.</blockquote>"
     )
 
     def primary_service_sid(cat, wanted):
@@ -1405,7 +1557,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
     async def direct_telegram(msg: Message):
         await open_service_direct(msg, "Telegram")
 
-    @dp.message(Command("allapp"))
+    @dp.message(Command("allapp", "allapps", "otp"))
     async def direct_all_apps(msg: Message):
         if is_maintenance_active():
             return await msg.answer(premiumize_text("⚠️ Server 3 is under maintenance. Please try again later!"), parse_mode="HTML")
@@ -1537,10 +1689,32 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
 
     # ---- countries ----
     async def _warm_full(sid):
+        """Refresh the complete country snapshot in the background."""
         try:
-            await cached_service_offers(sid, full=True)
+            await cached_service_offers(sid, full=True, force=True)
+            _s3_warm_fail.pop(sid, None)
         except Exception as e:
-            print(f"[server3] full warm {sid} skipped: {e!r}")
+            fails = _s3_warm_fail.get(sid, 0) + 1
+            _s3_warm_fail[sid] = fails
+            print(f"[server3] full warm {sid} skipped (attempt {fails}): {e!r}")
+        finally:
+            _s3_warming.discard(sid)
+
+    def schedule_warm(sid):
+        """Background refresh with a cooldown and exponential back-off.
+
+        A throttling provider used to be hammered by every tap; now a failing
+        service is retried after 45s, 90s, 3m … up to 10 minutes.
+        """
+        if sid in _s3_warming:
+            return
+        fails = _s3_warm_fail.get(sid, 0)
+        cooldown = min(WARM_COOLDOWN * (2 ** min(fails, 4)), WARM_MAX_BACKOFF)
+        if time.time() - float(_s3_warm_try.get(sid, 0)) < cooldown:
+            return
+        _s3_warm_try[sid] = time.time()
+        _s3_warming.add(sid)
+        spawn(_warm_full(sid))
 
     def country_pager(kb, sid, page, pages):
         """Numbered page buttons (1, 2, • 3 •, 4 …) like the Server 2 grid."""
@@ -1556,9 +1730,10 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
     async def render_countries(target, sid, page=0, query=None, full=True, fast=False):
         """Every country in one list: 20 per page, cheapest first, numbered pages.
 
-        The complete provider snapshot is used, so no separate "All Countries"
-        button and no country search is needed. A cold snapshot shows the top
-        regions instantly while the rest warms up in the background.
+        The list is ALWAYS rendered from the best snapshot already known (fresh,
+        stale, or restored from Mongo after a redeploy) and refreshed in the
+        background. A provider hiccup therefore never turns the screen into
+        "⚠️ Route Busy" — stale prices for a moment beat no countries at all.
         """
         cat = await client.services()
         svc = cat.get(sid)
@@ -1567,49 +1742,67 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
         svc_title = entry_name(svc, sid)
         title = escape(svc_title)
 
+        await restore_snapshot(sid)
         snapshot_ready = _cache_fresh(_s3_offer_cache.get((sid, True)), RATE_CACHE_TTL) \
             or client.has_cached(f"offers:{sid}:1", max_age=RATE_CACHE_TTL)
-        loading_all = not snapshot_ready
-        if loading_all:
-            spawn(_warm_full(sid))
-        try:
-            if query:
-                rows = await asyncio.wait_for(country_rows_query(sid, query), 20)
-            else:
-                if not client.has_cached(f"offers:{sid}:{1 if snapshot_ready else 0}"):
-                    await edit(target, f"<h2>⏳ {title}</h2><blockquote>Loading live countries &amp; rates…</blockquote>")
-                rows = await asyncio.wait_for(
-                    country_rows(sid, full=snapshot_ready), 25 if snapshot_ready else 14
-                )
-        except (ProviderUnavailable, asyncio.TimeoutError):
-            # Never dead-end on "Route Busy": fall back to whatever snapshot is known.
+        if not snapshot_ready:
+            schedule_warm(sid)
+
+        rows = []
+        partial = False
+        if query:
             try:
-                rows = await asyncio.wait_for(country_rows(sid, full=False), 12)
-            except Exception:
+                rows = await asyncio.wait_for(country_rows_query(sid, query), 20)
+            except (ProviderUnavailable, asyncio.TimeoutError):
                 rows = []
             if not rows:
+                rows_kb = [
+                    [btn("🔎 Search Again", f"s3cq:{sid}")],
+                    [btn("🔄 Refresh", f"s3r:{sid}")],
+                    [btn("⬅️ Back", f"s3s:{sid}:0")],
+                ]
+                return await edit(
+                    target,
+                    f"<h2>📭 {title}</h2>"
+                    "<blockquote>No matching country right now — search again in a moment.</blockquote>",
+                    InlineKeyboardMarkup(inline_keyboard=rows_kb),
+                )
+            chunk = rows[:COUNTRIES_PER_PAGE]
+            pages = 1
+        else:
+            snapshot = snapshot_payload(sid)
+            if snapshot:
+                snap_rows, snap_names = snapshot
+                names = snap_names
+                if not names:
+                    try:
+                        names = await asyncio.wait_for(client.countries(), 6)
+                    except Exception:
+                        names = {}
+                rows = aggregate_rows(sid, snap_rows, names)
+            else:
+                # Nothing cached at all (very first open): one bounded live scan.
+                if not client.has_cached(f"offers:{sid}:0"):
+                    await edit(target, f"<h2>⏳ {title}</h2><blockquote>Loading live countries &amp; rates…</blockquote>")
+                try:
+                    rows = await asyncio.wait_for(country_rows(sid, full=False), 15)
+                    partial = bool(rows)
+                except (ProviderUnavailable, asyncio.TimeoutError):
+                    rows = []
+            if not rows:
                 return await edit(target, BUSY_TXT, busy_kb(f"s3r:{sid}", "s3_user_root"))
-        if not rows:
-            rows_kb = []
-            if query:
-                rows_kb.append([btn("🔎 Search Again", f"s3cq:{sid}")])
-            rows_kb.append([btn("🔄 Refresh", f"s3r:{sid}")])
-            rows_kb.append([btn("⬅️ Back", "s3_user_root")])
-            empty_msg = "No matching country in stock." if query else "No countries currently have live stock."
-            return await edit(
-                target,
-                f"<h2>📭 {title}</h2><blockquote>{empty_msg}</blockquote>",
-                InlineKeyboardMarkup(inline_keyboard=rows_kb),
-            )
-        rows = sorted(rows, key=lambda r: (float(r.get("min_price") or 0.0), norm(r.get("name"))))
-        pages = max(1, (len(rows) + COUNTRIES_PER_PAGE - 1) // COUNTRIES_PER_PAGE)
-        page = max(0, min(page, pages - 1))
-        chunk = rows[:COUNTRIES_PER_PAGE] if query else rows[page * COUNTRIES_PER_PAGE:(page + 1) * COUNTRIES_PER_PAGE]
+            rows = sorted(rows, key=lambda r: (float(r.get("min_price") or 0.0), norm(r.get("name"))))
+            pages = max(1, (len(rows) + COUNTRIES_PER_PAGE - 1) // COUNTRIES_PER_PAGE)
+            page = max(0, min(page, pages - 1))
+            chunk = rows[page * COUNTRIES_PER_PAGE:(page + 1) * COUNTRIES_PER_PAGE]
+
         extra_note = TELEGRAM_SERVICE_NOTE if norm(svc_title) == "telegram" else ""
+        # Only the very first load (nothing cached yet) shows the progress note:
+        # the top regions are already on screen, the full list warms up.
         loading_note = (
             "<blockquote>⏳ <b>Loading every country…</b><br>"
             "Top regions are shown now — tap <b>Refresh</b> in a few seconds for the full list.</blockquote>"
-            if loading_all else ""
+            if partial else ""
         )
         text = (
             f"<h2>📲 {title} — All Countries</h2>"
@@ -2147,8 +2340,12 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 for _label, sid in popular_cached(cat)[:WARM_TOP]:
                     try:
                         rows, names = await cached_service_offers(sid, full=False, force=True)
-                        # Keep the full-country snapshot in sync with the same provider refresh.
-                        _s3_offer_cache[(sid, False)] = {"t": time.time(), "rows": rows, "names": names}
+                        # Keep the shared snapshot in sync with the same provider refresh.
+                        remember_snapshot(sid, rows, names)
+                        if not snapshot_payload(sid):
+                            # Cold boot: warm the complete list once so the first
+                            # user tap already has every country.
+                            schedule_warm(sid)
                     except ProviderUnavailable:
                         pass
             except Exception as e:

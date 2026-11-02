@@ -469,6 +469,21 @@ class TemporaClient:
             return (time.time() - float(entry[0])) < max_age
         return True
 
+    def cached_offers(self, sid: str, max_age: float | None = None) -> list[dict] | None:
+        """Return the newest cached country snapshot for ``sid`` without a provider call.
+
+        ``max_age=None`` ignores the TTL, which lets the UI render the countries
+        it already knows while the provider is throttling us.
+        """
+        for key in (f"offers:{sid}:1", f"offers:{sid}:0"):
+            entry = self._cache.get(key)
+            if not entry or not entry[1]:
+                continue
+            if max_age is not None and not self.has_cached(key, max_age=max_age):
+                continue
+            return [dict(r) for r in entry[1]]
+        return None
+
     def clear_cache(self) -> None:
         self._cache.clear()
         self._neg_cache.clear()
@@ -984,8 +999,11 @@ class TemporaClient:
         scanned = 0
         failed_cids: list[str] = []
         # Full scans run in the background warmer, so they may take longer.
-        deadline = time.monotonic() + (40.0 if full else 16.0)
-        batch_size = 12
+        deadline = time.monotonic() + (45.0 if full else 16.0)
+        # Fewer parallel requests: a ~200-country scan used to fire 12 at a time
+        # and the provider answered ERROR/TOO_MANY_REQUESTS for the whole batch,
+        # which is what made the country list fall back to "Route Busy".
+        batch_size = 8 if full else 12
 
         def _publish() -> None:
             """Expose the rows collected so far so the UI is never blocked."""
@@ -1018,6 +1036,9 @@ class TemporaClient:
                     rows.extend(item)
             failed_cids.extend(batch_failed)
             _publish()
+            if full and idx + batch_size < len(target_cids):
+                # Small pause between batches keeps the provider happy.
+                await asyncio.sleep(0.2)
             # Whole batch rejected -> the provider is throttling us. Slow down
             # gradually instead of burning the remaining budget on failures.
             if len(batch_failed) == len(batch):
@@ -1025,7 +1046,7 @@ class TemporaClient:
 
         # One bounded retry pass for countries that failed transiently.
         if failed_cids and rows is not None:
-            retry = failed_cids[:24]
+            retry = failed_cids[:12]
             if retry:
                 await asyncio.sleep(0.35)
                 retry_res = await asyncio.gather(

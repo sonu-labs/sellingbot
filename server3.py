@@ -14,6 +14,7 @@ from aiogram.types import (
     Message, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, CopyTextButton
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from command_screens import OPENING_SERVICE, open_screen
 from rich_messages import (
     RESTRICTED_FLAG_EMOJI_IDS,
     TELEGRAM_EMOJI_ID,
@@ -867,6 +868,17 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
     async def buy_wa_handler(cq: CallbackQuery):
         new_cq = cq.model_copy(update={"data": "buy_server3:wa"})
         await user_s3_countries(new_cq)
+
+    # ---- chat commands (same screens as the buttons) ----
+    @dp.message(Command("s3"))
+    async def cmd_server3_market(msg: Message):
+        """Server 3 — Telegram market (T&C gate + country list)."""
+        await open_screen(msg, s3tg_open, placeholder=OPENING_SERVICE)
+
+    @dp.message(Command("ws", "whatsapp", "wa"))
+    async def cmd_whatsapp_accounts(msg: Message):
+        """Buy WhatsApp Account — country list of the WhatsApp category."""
+        await open_screen(msg, buy_wa_handler, placeholder=OPENING_SERVICE)
 
     @dp.callback_query(F.data.startswith("buy_server3:"))
     async def user_s3_countries(cq: CallbackQuery):

@@ -175,6 +175,7 @@ class FakeMessage:
         self.reply_markup = reply_markup
         self.edits = []
         self.answers = []
+        self.deleted = False
         self._bot = bot
 
     async def edit_text(self, text, reply_markup=None, parse_mode=None):
@@ -192,6 +193,7 @@ class FakeMessage:
         return child
 
     async def delete(self):
+        self.deleted = True
         return True
 
 

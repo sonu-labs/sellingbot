@@ -21,6 +21,7 @@ from bson import ObjectId
 from pymongo import ReturnDocument
 
 from smm_panel import normalize_currency, render_description_block
+from command_screens import NOOP_STATE, OPENING_SERVICE, open_screen
 
 logger = logging.getLogger("smm")
 
@@ -791,13 +792,17 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 },
             ]
         }
-        orders = list(smm_orders.find(query).sort("last_checked", 1).limit(150))
+        # PyMongo is blocking: keep the checker's DB work off the event loop so
+        # a slow query can never freeze live users.
+        orders = await asyncio.to_thread(
+            lambda: list(smm_orders.find(query).sort("last_checked", 1).limit(150))
+        )
         grouped = {}
         for order in orders:
             grouped.setdefault(str(order.get("panel_id") or ""), []).append(order)
 
         for group in grouped.values():
-            panel = panel_by_id(group[0].get("panel_id"))
+            panel = await asyncio.to_thread(panel_by_id, group[0].get("panel_id"))
             chunk = []
             for order in group:
                 chunk.append(order)
@@ -807,10 +812,11 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             if chunk:
                 await poll_chunk(panel, chunk)
 
-        smm_settings.update_one(
+        await asyncio.to_thread(
+            smm_settings.update_one,
             {"_id": "config"},
             {"$set": {"checker_last_run": datetime.utcnow(), "checker_last_count": len(orders), "checker_last_error": ""}},
-            upsert=True,
+            True,
         )
 
     async def poll_chunk(panel, orders):
@@ -841,7 +847,8 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         fails = int(order.get("poll_failures") or 0) + 1
         # Dead rows (no provider id) must not sit in the hot queue forever.
         stop = "Missing provider" in reason and fails >= 5
-        smm_orders.update_one(
+        await asyncio.to_thread(
+            smm_orders.update_one,
             {"_id": order["_id"]},
             {"$set": {
                 "poll_failures": fails,
@@ -864,10 +871,17 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
     # USER
     # ============================================================
 
+    @dp.message(Command("smm"))
+    async def cmd_smm(msg: Message):
+        """Social Boost Center (same screen as the 🚀 SMM button)."""
+        await open_screen(msg, smm_open, extra=(NOOP_STATE,), placeholder=OPENING_SERVICE)
+
     @dp.callback_query(F.data == "smm_open")
     async def smm_open(cq: CallbackQuery, state: FSMContext):
         await state.clear()
-        text, markup = build_smm_menu_text_and_kb(cq.from_user.id)
+        # Several blocking driver reads inside -> worker thread, so opening the
+        # SMM menu never stalls other users' updates.
+        text, markup = await asyncio.to_thread(build_smm_menu_text_and_kb, cq.from_user.id)
         await edit_html(cq.message, text, markup)
         await cq.answer()
 
@@ -888,15 +902,20 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             return await cq.answer("❌ Platform not found.", show_alert=True)
 
         service_filter = {"platform_id": platform["_id"], "active": {"$ne": False}}
-        total_services = smm_services.count_documents(service_filter)
+
+        def _load_services():
+            total = smm_services.count_documents(service_filter)
+            rows = list(
+                smm_services.find(service_filter)
+                .sort("name", 1)
+                .skip(page * PUBLIC_SERVICES_PER_PAGE)
+                .limit(PUBLIC_SERVICES_PER_PAGE)
+            )
+            return total, rows
+
+        total_services, services = await asyncio.to_thread(_load_services)
         total_pages = max(1, (total_services + PUBLIC_SERVICES_PER_PAGE - 1) // PUBLIC_SERVICES_PER_PAGE)
         page = min(page, total_pages - 1)
-        services = list(
-            smm_services.find(service_filter)
-            .sort("name", 1)
-            .skip(page * PUBLIC_SERVICES_PER_PAGE)
-            .limit(PUBLIC_SERVICES_PER_PAGE)
-        )
         kb = InlineKeyboardBuilder()
         title = f"{platform.get('emoji', '📱')} {platform['name']} Services"
         if not services:

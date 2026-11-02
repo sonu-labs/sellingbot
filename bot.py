@@ -60,6 +60,7 @@ from mustjoin import (
     get_force_sub_channels,
     is_force_sub_enabled,
     toggle_force_sub,
+    prime_force_sub_cache,
     add_force_sub_channel,
     remove_force_sub_channel,
 )
@@ -98,10 +99,28 @@ from branding import (
     resolve_bot_username,
 )
 from i18n import LANGUAGES, CURRENCIES, tr, format_balance, language_name
+from perf_cache import cached_db
+from command_screens import open_screen, OPENING_SERVICE
 
 # ================= MongoDB Setup =================
-client = MongoClient(MONGO_URI, serverSelectionTimeoutMS=15000)
-db = client["TGAStoreBot"]
+# PyMongo is synchronous: every read blocks the whole event loop (and every
+# user) for a full network round-trip. Tuning keeps a stalled socket from
+# freezing the bot, and the cached `users` collection removes the per-tap
+# duplicate reads of the same user document.
+client = MongoClient(
+    MONGO_URI,
+    serverSelectionTimeoutMS=5000,
+    connectTimeoutMS=5000,
+    socketTimeoutMS=15000,
+    maxPoolSize=int(os.getenv("MONGO_MAX_POOL", "50")),
+    retryWrites=True,
+)
+_raw_db = client["TGAStoreBot"]
+db = cached_db(
+    _raw_db,
+    collections=os.getenv("DB_CACHE_COLLECTIONS", "users"),
+    ttl=float(os.getenv("DB_CACHE_TTL", "2.5")),
+)
 users_col = db["users"]
 orders_col = db["orders"]
 countries_col = db["countries"]
@@ -272,6 +291,85 @@ def remove_admin_id(uid: int) -> tuple[bool, str]:
 sync_admin_ids()
 
 
+_SETTINGS_DOCS = (
+    ("server_config", "server_config"),
+    ("bot_features_raw", "bot_features"),
+    ("admin_config", "admin_config"),
+    ("force_sub_config", "force_sub_config"),
+)
+
+
+# Indexes for the queries used by every menu (Account counters, history,
+# admin lists). Creating them once at boot keeps those queries fast forever;
+# without them Mongo scans whole collections.
+_INDEX_PLAN = (
+    ("users", [("referred_by", 1)]),
+    ("users", [("banned", 1)]),
+    ("orders", [("user_id", 1), ("created_at", -1)]),
+    ("orders", [("user_id", 1), ("server", 1), ("created_at", -1)]),
+    ("orders", [("status", 1), ("created_at", -1)]),
+)
+
+
+async def prepare_indexes() -> None:
+    """Create the hot-path indexes in a worker thread (idempotent)."""
+    def _run():
+        for collection_name, keys in _INDEX_PLAN:
+            try:
+                _raw_db[collection_name].create_index(keys, background=True)
+            except Exception as exc:
+                print(f"[startup] index {collection_name} {keys} skipped: {exc!r}", flush=True)
+
+    try:
+        await asyncio.to_thread(_run)
+    except Exception as exc:
+        print(f"[startup] index preparation skipped: {exc!r}", flush=True)
+
+
+async def settings_refresh_loop() -> None:
+    """Keep the hot settings caches warm from a worker thread.
+
+    Without this, every cache expiry made the *first* update after it do a
+    synchronous Mongo read inside the middleware — blocking the loop (and all
+    users) for one full round-trip. Refreshing every 2 s means the read never
+    happens on a user's update at all.
+    """
+    while True:
+        for cache_key, doc_id in _SETTINGS_DOCS:
+            try:
+                doc = await asyncio.to_thread(settings_col.find_one, {"_id": doc_id})
+            except Exception:
+                continue
+            _cache_store[cache_key] = (time.time(), doc or {})
+            if cache_key == "force_sub_config" and doc:
+                # Force-sub config is read on every /start: keep its own cache
+                # warm too so the hot path never touches Mongo.
+                try:
+                    prime_force_sub_cache(doc)
+                except Exception:
+                    pass
+        try:
+            await asyncio.sleep(float(os.getenv("SETTINGS_REFRESH_EVERY", "2")))
+        except asyncio.CancelledError:  # pragma: no cover - shutdown
+            raise
+        except Exception:
+            await asyncio.sleep(5)
+
+
+async def is_user_banned(user_id: int) -> bool:
+    """Ban flag without blocking the event loop.
+
+    The ``users`` collection is wrapped by :mod:`perf_cache`, so a repeated
+    check is served from memory; a real read runs in the default executor, so a
+    slow Mongo round-trip can never freeze every user's updates.
+    """
+    try:
+        doc = await asyncio.to_thread(users_col.find_one, {"_id": user_id})
+    except Exception:
+        return False
+    return bool(doc and doc.get("banned", False))
+
+
 class BanCheckMiddleware(BaseMiddleware):
     async def __call__(
         self,
@@ -283,8 +381,7 @@ class BanCheckMiddleware(BaseMiddleware):
         if user:
             sync_admin_ids()
             if user.id not in ADMIN_IDS:
-                user_doc = users_col.find_one({"_id": user.id})
-                if user_doc and user_doc.get("banned", False):
+                if await is_user_banned(user.id):
                     if isinstance(event, Message):
                         await event.answer(
                             "<h2>🚫 Account Suspended</h2>"
@@ -1021,7 +1118,7 @@ async def cmd_start(m: Message):
     user = users_col.find_one({"_id": m.from_user.id})
 
     if not user:
-        user_data = {
+        user = {
             "_id": m.from_user.id,
             "username": m.from_user.username or None,
             "balance": 0.0,
@@ -1029,8 +1126,8 @@ async def cmd_start(m: Message):
             "referral_rewarded": False,
         }
         if referred_by and referred_by != m.from_user.id:
-            user_data["referred_by"] = referred_by
-        users_col.insert_one(user_data)
+            user["referred_by"] = referred_by
+        users_col.insert_one(user)
         try:
             await bot.send_message(
                 ADMINLOG,
@@ -1044,7 +1141,8 @@ async def cmd_start(m: Message):
 
     # First-time onboarding: language, then currency. Existing users without
     # preferences are migrated through the same one-time screen.
-    user = users_col.find_one({"_id": m.from_user.id}) or {}
+    # (`user` already holds this document — no second round-trip.)
+    user = user or {}
     if not user.get("language"):
         await m.answer(
             "<h2>Welcome to TGA Store | API</h2><p>Please choose your language.</p>",
@@ -1540,6 +1638,64 @@ async def callback_route_server1(cq: CallbackQuery):
 @dp.callback_query(F.data == "server_maintenance")
 async def server_maintenance_alert(cq: CallbackQuery):
     await cq.answer("⚠️ This server is currently under maintenance or temporarily disabled by admin.", show_alert=True)
+
+
+# ================= USER COMMAND SHORTCUTS =================
+# Every user screen is a callback handler, so these commands open the very same
+# screen through command_screens.open_screen (placeholder message + the real
+# callback handler). No duplicated render logic, nothing to keep in sync.
+def _maintenance_block(msg: Message) -> bool:
+    """True when maintenance mode is on (the command must stop here)."""
+    return bool(bot_features().get("maintenance_enabled", False))
+
+
+async def _notify_maintenance(msg: Message) -> None:
+    await msg.answer(
+        f"<h2>🛠️ {tg_icon()} Scheduled Maintenance Mode</h2>"
+        "<blockquote>🚧 <b>System Upgrade in Progress</b><br>"
+        "TGA Store | API is currently undergoing scheduled maintenance and upgrades to serve you better.<br><br>"
+        "💎 Your wallet balance and active orders remain <b>100% safe</b>.</blockquote>"
+        "<p>📢 <i>Please check our official updates channel or try again shortly!</i></p>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("menu", "main"))
+async def cmd_main_menu(msg: Message):
+    """Open the main dashboard (same screen as the 🏠 Back button)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await show_main(msg, msg.from_user.id, msg.from_user.full_name)
+
+
+@dp.message(Command("s1", "server1"))
+async def cmd_server_1(msg: Message):
+    """Server 1 — aged Telegram accounts (country list)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await open_screen(msg, send_country_menu)
+
+
+@dp.message(Command("s2", "server2"))
+async def cmd_server_2(msg: Message):
+    """Server 2 — high quality Telegram numbers (live provider grid)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await open_screen(msg, callback_buy_server2, data="buy_server2:0", placeholder=OPENING_SERVICE)
+
+
+@dp.message(Command("profile", "account", "me"))
+async def cmd_account(msg: Message):
+    """Account / profile card."""
+    await open_screen(msg, callback_stats)
+
+
+@dp.message(Command("store", "shop"))
+async def cmd_store(msg: Message):
+    """Digital store (source codes, OTP panels)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await open_screen(msg, user_store_menu)
 
 # ================= SERVER 1 ROUTING =================
 @dp.callback_query(lambda c: c.data == "buy_server1_manual")
@@ -2051,9 +2207,14 @@ async def s2_history(cq: CallbackQuery):
         page = 0
     await cq.answer()
     query = {"user_id": cq.from_user.id, "server": {"$in": [2, "2"]}}
+
+    def _load_history():
+        return list(orders_col.find(query).sort("created_at", -1)
+                    .skip(page * S2_HISTORY_PER_PAGE).limit(S2_HISTORY_PER_PAGE + 1))
+
     try:
-        orders = list(orders_col.find(query).sort("created_at", -1)
-                      .skip(page * S2_HISTORY_PER_PAGE).limit(S2_HISTORY_PER_PAGE + 1))
+        # Blocking driver -> worker thread (never freeze the loop for others).
+        orders = await asyncio.to_thread(_load_history)
     except Exception:
         orders = []
     has_next = len(orders) > S2_HISTORY_PER_PAGE
@@ -4121,6 +4282,17 @@ async def cmd_ping(msg: Message):
     await asyncio.sleep(0.1)
     loop_lag_ms = max(0.0, (time.perf_counter() - t2) * 1000.0 - 100.0)
 
+    # How much of the hot user reads were served from memory (no Mongo trip).
+    try:
+        cache_stats = db.cached() if hasattr(db, "cached") else {}
+    except Exception:
+        cache_stats = {}
+    users_cache = cache_stats.get("users") or {}
+    cache_line = (
+        f"💾 <b>DB cache:</b> <code>{users_cache.get('hit_rate', 0) * 100:.0f}%</code> "
+        f"<i>({users_cache.get('hits', 0)} hits / {users_cache.get('misses', 0)} misses)</i>"
+    )
+
     samples = _PERF["handler_ms"]
     avg_handler = sum(samples) / len(samples) if samples else 0.0
     worst_handler = max(samples) if samples else 0.0
@@ -4138,7 +4310,8 @@ async def cmd_ping(msg: Message):
         f"📡 <b>Database:</b> {db_line}<br>"
         f"🛰️ <b>Event loop lag:</b> <code>{loop_lag_ms:.0f} ms</code><br>"
         f"💓 <b>Avg handler:</b> <code>{avg_handler:.0f} ms</code> · "
-        f"worst <code>{worst_handler:.0f} ms</code>"
+        f"worst <code>{worst_handler:.0f} ms</code><br>"
+        f"{cache_line}"
         "</blockquote>"
         "<blockquote>"
         f"🕒 <b>Uptime:</b> <code>{hours}h {minutes}m {seconds}s</code><br>"
@@ -4166,23 +4339,30 @@ async def callback_stats(cq: CallbackQuery):
     user = users_col.find_one({"_id": cq.from_user.id}) or get_or_create_user(cq.from_user.id, cq.from_user.username)
     disc = get_user_discount(user)
 
-    # Live counters (cheap indexed queries, one round each)
-    try:
-        total_orders = orders_col.count_documents({"user_id": cq.from_user.id})
-    except Exception:
-        total_orders = 0
-    try:
+    # Live counters — three queries, run together in worker threads so the
+    # Account screen never blocks the event loop for other users.
+    def _count_orders() -> int:
+        return orders_col.count_documents({"user_id": cq.from_user.id})
+
+    def _sum_spent() -> float:
         spent_doc = list(orders_col.aggregate([
             {"$match": {"user_id": cq.from_user.id}},
             {"$group": {"_id": None, "total": {"$sum": "$price"}}},
         ]))
-        total_spent = float(spent_doc[0]["total"]) if spent_doc else 0.0
-    except Exception:
-        total_spent = 0.0
-    try:
-        referrals = users_col.count_documents({"referred_by": cq.from_user.id})
-    except Exception:
-        referrals = 0
+        return float(spent_doc[0]["total"]) if spent_doc else 0.0
+
+    def _count_referrals() -> int:
+        return users_col.count_documents({"referred_by": cq.from_user.id})
+
+    total_orders, total_spent, referrals = await asyncio.gather(
+        asyncio.to_thread(_count_orders),
+        asyncio.to_thread(_sum_spent),
+        asyncio.to_thread(_count_referrals),
+        return_exceptions=True,
+    )
+    total_orders = total_orders if isinstance(total_orders, int) else 0
+    total_spent = total_spent if isinstance(total_spent, float) else 0.0
+    referrals = referrals if isinstance(referrals, int) else 0
 
     currency_code = str(user.get("currency", "INR") or "INR").upper()
     currency_label = "USD ($)" if currency_code == "USD" else "INR (₹)"
@@ -4191,27 +4371,28 @@ async def callback_stats(cq: CallbackQuery):
     joined_txt = joined.strftime("%d %b %Y") if hasattr(joined, "strftime") else "—"
     disc_line = f"{disc:g}% OFF" if disc > 0 else "Not active"
 
-    # Owner layout: one field per line, blank line between fields, nothing
-    # crammed onto a running line (no literal \n, only rich <br> breaks).
+    # Owner layout: exactly one field per line with a single <br> break — no
+    # blank lines between fields (owner: "zyada spacing hata do"), and no
+    # literal \n anywhere.
     text = (
         f"<h2>{tg_icon()} TGA Store | API</h2>"
         "<h3>👤 Account</h3>"
         "<blockquote>"
-        f"👤 <b>Name:</b> {escape(cq.from_user.full_name)}<br><br>"
-        f"💻 <b>Username:</b> {escape(username_txt)}<br><br>"
-        f"🆔 <b>User ID:</b> <code>{cq.from_user.id}</code><br><br>"
-        f"📅 <b>Member since:</b> {joined_txt}<br><br>"
-        f"💰 <b>Your Balance:</b> <code>{format_balance(user)}</code><br><br>"
-        f"💱 <b>Currency:</b> {currency_label}<br><br>"
+        f"👤 <b>Name:</b> {escape(cq.from_user.full_name)}<br>"
+        f"💻 <b>Username:</b> {escape(username_txt)}<br>"
+        f"🆔 <b>User ID:</b> <code>{cq.from_user.id}</code><br>"
+        f"📅 <b>Member since:</b> {joined_txt}<br>"
+        f"💰 <b>Your Balance:</b> <code>{format_balance(user)}</code><br>"
+        f"💱 <b>Currency:</b> {currency_label}<br>"
         f"🏷️ <b>VIP Discount:</b> {disc_line}"
         "</blockquote>"
         "<blockquote>"
-        f"🧾 <b>Total Orders:</b> <code>{total_orders}</code><br><br>"
-        f"💸 <b>Total Spent:</b> <code>{format_balance({'balance': total_spent, 'currency': currency_code})}</code><br><br>"
+        f"🧾 <b>Total Orders:</b> <code>{total_orders}</code><br>"
+        f"💸 <b>Total Spent:</b> <code>{format_balance({'balance': total_spent, 'currency': currency_code})}</code><br>"
         f"🎁 <b>Referrals:</b> <code>{referrals}</code>"
         "</blockquote>"
         "<blockquote>"
-        f"{tg_icon()} <b>Bot:</b> @{get_bot_username()}<br><br>"
+        f"{tg_icon()} <b>Bot:</b> @{get_bot_username()}<br>"
         f"📈 <b>Sales Log:</b> @{SALESLOG}"
         "</blockquote>"
     )
@@ -7453,16 +7634,38 @@ async def main():
     BOT_STARTED_AT = datetime.now(timezone.utc)
     health_runner = await _start_health_server()
     print("TGA Store | API started.")
+    # User-facing command menu: one shortcut per screen.
     await bot.set_my_commands([
-        BotCommand(command="start", description="Open TGA Store | API"),
-        BotCommand(command="balance", description="View wallet balance"),
-        BotCommand(command="ping", description="Check bot speed & status"),
+        BotCommand(command="menu", description="🏠 Main menu"),
+        BotCommand(command="s1", description="S1 · Aged Telegram accounts"),
+        BotCommand(command="s2", description="S2 · High quality numbers"),
+        BotCommand(command="s3", description="S3 · Telegram market"),
+        BotCommand(command="s4", description="S4 · New numbers"),
+        BotCommand(command="allapp", description="📲 Buy OTPs (All Apps)"),
+        BotCommand(command="ws", description="💬 WhatsApp accounts"),
+        BotCommand(command="smm", description="🚀 Social boost (SMM)"),
+        BotCommand(command="store", description="🏪 Digital store"),
+        BotCommand(command="profile", description="👤 Account / profile"),
+        BotCommand(command="recharge", description="💳 Add balance"),
+        BotCommand(command="balance", description="💰 Wallet balance"),
+        BotCommand(command="ping", description="📡 Bot speed & status"),
     ])
     for admin_id in ADMIN_IDS:
         try:
             await bot.set_my_commands([
                 BotCommand(command="admin", description="Open admin control center"),
                 BotCommand(command="start", description="Open user menu"),
+                BotCommand(command="menu", description="Main menu"),
+                BotCommand(command="s1", description="Server 1 (user view)"),
+                BotCommand(command="s2", description="Server 2 (user view)"),
+                BotCommand(command="s3", description="Server 3 (user view)"),
+                BotCommand(command="s4", description="Server 4 (user view)"),
+                BotCommand(command="allapp", description="All-Apps OTP (user view)"),
+                BotCommand(command="ws", description="WhatsApp accounts (user view)"),
+                BotCommand(command="smm", description="SMM center (user view)"),
+                BotCommand(command="store", description="Digital store (user view)"),
+                BotCommand(command="profile", description="Account / profile"),
+                BotCommand(command="recharge", description="Add balance"),
                 BotCommand(command="balance", description="View wallet balance"),
                 BotCommand(command="manageserver", description="Manage API servers"),
                 BotCommand(command="server3", description="Manage All-Apps OTP panel"),
@@ -7477,6 +7680,8 @@ async def main():
         except Exception as exc:
             print(f"Could not set admin commands for {admin_id}: {exc}")
     start_auto_sweeper()  # launches the UPI/FamPay background auto-verify loop
+    settings_task = asyncio.create_task(settings_refresh_loop(), name="settings-refresher")
+    asyncio.create_task(prepare_indexes(), name="index-preparation")
     SMM_BACKGROUND_TASK = asyncio.create_task(smm_background_task(), name="smm-order-status-checker")
 
     otp_task = None
@@ -7490,6 +7695,8 @@ async def main():
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        settings_task.cancel()
+        await asyncio.gather(settings_task, return_exceptions=True)
         if otp_task:
             otp_task.cancel()
             await asyncio.gather(otp_task, return_exceptions=True)

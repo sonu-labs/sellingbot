@@ -44,6 +44,16 @@ _JOIN_CACHE: dict[int, float] = {}
 _JOIN_TTL = float(os.getenv("FORCE_SUB_CACHE_TTL", "120"))
 
 
+def prime_force_sub_cache(doc) -> None:
+    """Refresh the force-sub config cache from a background worker.
+
+    ``settings_refresh_loop`` in bot.py calls this every couple of seconds with
+    a document it read in a worker thread, so the /start hot path never has to
+    do a blocking Mongo read of its own.
+    """
+    _DOC_CACHE.update(t=time.time(), doc=doc)
+
+
 def _find_force_sub_doc():
     try:
         return settings_col.find_one({"_id": "force_sub_config"})

@@ -811,7 +811,8 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             return
 
         wait_msg = await message.answer("⌛ <i>Generating UPI QR invoice…</i>", parse_mode="HTML")
-        res = create_upi_invoice(amount)
+        # `requests` is blocking: run the gateway call off the event loop.
+        res = await asyncio.to_thread(create_upi_invoice, amount)
         if not res["success"]:
             await wait_msg.edit_text(
                 f"<h2>❌ Gateway Error</h2><blockquote>{escape(str(res.get('error', 'Unable to create QR')))}</blockquote>",
@@ -863,7 +864,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             await cq.answer("✅ Already credited!", show_alert=True)
             return
 
-        if verify_upi_invoice(order_id):
+        if await asyncio.to_thread(verify_upi_invoice, order_id):
             await _credit_and_notify(cq, tx, method_label="UPI")
         else:
             await cq.answer("⏳ Payment not received yet. Try again in a moment.", show_alert=True)
@@ -957,7 +958,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             return
 
         wait_msg = await message.answer("⌛ <i>Verifying payment…</i>", parse_mode="HTML")
-        res = verify_fampay_invoice(reference)
+        res = await asyncio.to_thread(verify_fampay_invoice, reference)
 
         if res.get("already_verified") is True:
             txns_col.update_one(
@@ -1184,7 +1185,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             return
 
         wait_msg = await message.answer("⌛ <i>Verifying with Binance Pay…</i>", parse_mode="HTML")
-        res = verify_binance_order(target)
+        res = await asyncio.to_thread(verify_binance_order, target)
         if not res.get("success"):
             await wait_msg.edit_text(
                 "<h2>❌ Payment Not Found</h2><blockquote>Please verify that your Order ID is accurate and try again in a moment.</blockquote>",
@@ -1286,7 +1287,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
 
         wait_msg = await message.answer("⌛ <i>Generating crypto invoice…</i>", parse_mode="HTML")
         order_id = f"Oxa_{message.from_user.id}_{int(datetime.datetime.now().timestamp())}"
-        res = create_invoice(usdt, order_id)
+        res = await asyncio.to_thread(create_invoice, usdt, order_id)
         if not res["success"]:
             await wait_msg.edit_text(
                 f"<h2>❌ Gateway Error</h2><blockquote>{escape(str(res.get('error', 'Unable to create invoice')))}</blockquote>",
@@ -1343,7 +1344,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             await cq.answer("✅ Already credited!", show_alert=True)
             return
 
-        api_res = check_invoice(track_id)
+        api_res = await asyncio.to_thread(check_invoice, track_id)
         remote_status = "unknown"
         if isinstance(api_res.get("data"), dict) and "status" in api_res["data"]:
             remote_status = str(api_res["data"]["status"]).lower()
@@ -2725,24 +2726,33 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"🆔 <b>Order ID:</b> <code>{escape(str(tx['_id']))}</code>"
         )
 
+    async def _pending_upi_transactions(now):
+        def _query():
+            return list(txns_col.find({
+                "status": "pending",
+                "method": "upi",
+                "expires_at": {"$gt": now},
+            }))
+
+        return await asyncio.to_thread(_query)
+
     async def _auto_sweep_loop():
         while True:
             try:
                 now = datetime.datetime.utcnow()
-                pending = list(txns_col.find({
-                    "status": "pending",
-                    "method": "upi",
-                    "expires_at": {"$gt": now},
-                }))
-
-                for tx in pending:
-                    if verify_upi_invoice(tx["_id"]):
-                        result = txns_col.update_one(
-                            {"_id": tx["_id"], "status": "pending"},
-                            {"$set": {"status": "paid", "settled_at": now}},
-                        )
-                        if getattr(result, "modified_count", 1) != 0:
-                            await _auto_notify(tx, float(tx["amount"]), "UPI")
+                pending = await _pending_upi_transactions(now)
+                if pending:
+                    for tx in pending:
+                        # Blocking HTTP gateway call -> worker thread, so the
+                        # sweep never stalls live users.
+                        if await asyncio.to_thread(verify_upi_invoice, tx["_id"]):
+                            result = await asyncio.to_thread(
+                                txns_col.update_one,
+                                {"_id": tx["_id"], "status": "pending"},
+                                {"$set": {"status": "paid", "settled_at": now}},
+                            )
+                            if getattr(result, "modified_count", 1) != 0:
+                                await _auto_notify(tx, float(tx["amount"]), "UPI")
 
             except Exception as exc:
                 print(f"[auto_sweep] error: {exc}")

@@ -9,3 +9,6 @@ venv/
 *.session-journal
 *.log
 data.db
+
+# local dev helper scripts
+.arena_tools/
