@@ -1601,25 +1601,25 @@ async def callback_buy_main(cq: CallbackQuery):
     
     # S1 Route
     if s1 == "active":
-        kb.row(premium_button(text="✈️ Server 1 — Aged Accounts", callback_data="buy_server1_route", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
+        kb.row(premium_button(text="✈️ Server 1 — (Main Server)", callback_data="buy_server1_route", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
     else:
         kb.row(InlineKeyboardButton(text="🛠️ Server 1 [Maintenance]", callback_data="server_maintenance"))
         
     # S2 Route
     if s2 == "active":
-        kb.row(premium_button(text="✈️ Server 2 — High Quality", callback_data="buy_server2:0", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
+        kb.row(premium_button(text="✈️ Server 2 — (Good Quality)", callback_data="buy_server2:0", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
     else:
         kb.row(InlineKeyboardButton(text="🛠️ Server 2 [Maintenance]", callback_data="server_maintenance"))
         
     # S3 Route
     if s3 == "active":
-        kb.row(premium_button(text="✈️ Server 3 — Instant Global & LZT", callback_data="s3tg_open", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
+        kb.row(premium_button(text="✈️ Server 3 — (Cheap Phising)", callback_data="s3tg_open", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
     else:
         kb.row(InlineKeyboardButton(text="🛠️ Server 3 [Maintenance]", callback_data="server_maintenance"))
 
     # S4 Route — New Numbers (Telegram-only TemporaSMS)
     if s4 == "active":
-        kb.row(premium_button(text="✈️ Server 4 — New Numbers (Telegram)", callback_data="s4_open", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
+        kb.row(premium_button(text="✈️ Server 4 — (New Fresh Numbers)", callback_data="s4_open", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
     else:
         kb.row(InlineKeyboardButton(text="🛠️ Server 4 [Maintenance]", callback_data="server_maintenance"))
 
@@ -1838,7 +1838,7 @@ async def callback_buy_server2(cq: CallbackQuery):
     disc_line = f"<br>🏷️ <b>VIP Discount Active:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
     text = (
         f"<h2>{tg_icon()} Telegram Accounts — Server 2</h2>"
-        "<blockquote>🌍 <b>Live High-Quality Stock</b><br>"
+        "<blockquote>🌍 <b>Live Good-Quality Stock</b><br>"
         f"Countries are sorted by lowest price first. Tap any country below to inspect stock &amp; purchase.{disc_line}</blockquote>"
         f"<p>📄 <i>Page <b>{page + 1}</b> of <b>{total_pages}</b> · Total Countries: <b>{len(countries)}</b></i></p>"
     )
@@ -5506,9 +5506,9 @@ async def send_server_dashboard(chat_id, message_id=None):
     text = (
         f"<h2>🎛️ Server Management Dashboard</h2>"
         f"<blockquote>{tg_icon()} <b>Server Routing Status</b><br>"
-        f"• <b>Server 1 (Aged):</b> <code>{s1.upper()}</code><br>"
-        f"• <b>Server 2 (High Quality):</b> <code>{s2.upper()}</code><br>"
-        f"• <b>Server 3 (Global &amp; LZT):</b> <code>{s3.upper()}</code><br>"
+        f"• <b>Server 1 (Main Server):</b> <code>{s1.upper()}</code><br>"
+        f"• <b>Server 2 (Good Quality):</b> <code>{s2.upper()}</code><br>"
+        f"• <b>Server 3 (Cheap Phising):</b> <code>{s3.upper()}</code><br>"
         f"• <b>Server 4 (New Numbers):</b> <code>{s4.upper()}</code></blockquote>"
         f"<blockquote>⚙️ <b>Server 2 Configuration</b><br>"
         f"• <b>Active Provider:</b> <code>{active_api.upper()}</code><br>"
@@ -7636,16 +7636,16 @@ async def main():
     print("TGA Store | API started.")
     # User-facing command menu: one shortcut per screen.
     await bot.set_my_commands([
-        BotCommand(command="menu", description="🏠 Main menu"),
-        BotCommand(command="s1", description="S1 · Aged Telegram accounts"),
-        BotCommand(command="s2", description="S2 · High quality numbers"),
-        BotCommand(command="s3", description="S3 · Telegram market"),
-        BotCommand(command="s4", description="S4 · New numbers"),
+        BotCommand(command="menu", description="🏠 Start Main menu"),
+        BotCommand(command="s1", description="Telegram Server (1)"),
+        BotCommand(command="s2", description="Telegram Server (2)"),
+        BotCommand(command="s3", description="Telegram Server (3)"),
+        BotCommand(command="s4", description="Telegram Server (4)"),
         BotCommand(command="allapp", description="📲 Buy OTPs (All Apps)"),
-        BotCommand(command="ws", description="💬 WhatsApp accounts"),
+        BotCommand(command="ws", description="💬Buy WhatsApp accounts"),
         BotCommand(command="smm", description="🚀 Social boost (SMM)"),
         BotCommand(command="store", description="🏪 Digital store"),
-        BotCommand(command="profile", description="👤 Account / profile"),
+        BotCommand(command="profile", description="👤 Account"),
         BotCommand(command="recharge", description="💳 Add balance"),
         BotCommand(command="balance", description="💰 Wallet balance"),
         BotCommand(command="ping", description="📡 Bot speed & status"),
