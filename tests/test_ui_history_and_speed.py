@@ -11,6 +11,7 @@ Covers:
 
 import asyncio
 import json
+import time
 import pathlib
 import re
 import sys
@@ -104,7 +105,11 @@ class AllCountriesResilienceTests(unittest.TestCase):
     def test_all_countries_is_progressive_and_always_complete(self):
         for name in ("allapps.py", "server4.py"):
             src = source(name)
-            self.assertIn("loading_all", src)
+            # Stale-while-revalidate: the list renders from the best snapshot
+            # and a background warmer refreshes it with back-off.
+            self.assertIn("def schedule_warm(", src)
+            self.assertIn("def snapshot_payload(", src)
+            self.assertNotIn("loading_all", src)
             self.assertIn("cheapest first", src)
             # The separate "All Countries" button is gone: every page lists all
             # countries (20 per page) with numbered page buttons.
@@ -169,6 +174,87 @@ class SpeedAndPingSourceTests(unittest.TestCase):
         self.assertIn("_JOIN_CACHE", src)
         self.assertIn("_JOIN_TTL", src)
         self.assertIn("_DOC_CACHE", src)
+
+
+def _expire_offer_caches(target_client, offer_cache):
+    """Simulate a later session: every rate TTL has passed."""
+    for entry in offer_cache.values():
+        entry["t"] = 0.0
+    for key, value in list(target_client._cache.items()):
+        if not isinstance(value, tuple) or len(value) != 2:
+            continue
+        if str(key).startswith(("offers:", "co:")):
+            target_client._cache[key] = (0.0, value[1])
+
+
+class SnapshotCacheHelperTests(unittest.IsolatedAsyncioTestCase):
+    """Unit tests for the stale-while-revalidate snapshot helpers."""
+
+    def test_merge_rows_keeps_everything_when_scan_is_throttled(self):
+        old = [{"country_id": "1", "operator": "1", "cost": 1.0},
+               {"country_id": "2", "operator": "1", "cost": 2.0}]
+        partial = [{"country_id": "1", "operator": "1", "cost": 1.5}]
+        merged = allapps._merge_rows(old, partial)
+        self.assertEqual(len(merged), 2)                       # nothing lost
+        self.assertAlmostEqual(
+            next(r for r in merged if r["country_id"] == "1")["cost"], 1.5
+        )                                                      # newer row wins
+
+    def test_merge_rows_trusts_a_complete_scan(self):
+        old = [{"country_id": str(i), "operator": "1", "cost": 1.0} for i in range(10)]
+        fresh = [{"country_id": "1", "operator": "1", "cost": 1.0},
+                 {"country_id": "3", "operator": "1", "cost": 1.0}] + [
+                    {"country_id": str(i), "operator": "1", "cost": 1.0} for i in range(10, 18)]
+        merged = allapps._merge_rows(old, fresh)
+        self.assertEqual(len(merged), len(fresh))               # out-of-stock rows dropped
+        self.assertEqual(allapps._merge_rows([], fresh), fresh)
+        self.assertEqual(allapps._merge_rows(old, []), old)
+
+    def test_snapshot_payload_survives_ttl_and_cleared_fresh_cache(self):
+        allapps.clear_s3_rate_cache()
+        allapps._s3_offer_cache[("tg", True)] = {
+            "t": time.time(), "names": {"22": "India"},
+            "rows": [{"country_id": "22", "operator": "1", "cost": 0.1, "count": 5}],
+        }
+        allapps.remember_snapshot("tg", allapps._s3_offer_cache[("tg", True)]["rows"], {"22": "India"})
+        allapps._s3_offer_cache.clear()                          # TTL expiry
+        payload = allapps.snapshot_payload("tg")
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload[0][0]["country_id"], "22")
+
+    async def test_snapshot_round_trips_through_mongo(self):
+        sentinel = object()
+        allapps.clear_s3_rate_cache()
+
+        class _Coll:
+            def __init__(self):
+                self.docs = {}
+
+            async def noop(self):
+                return None
+
+            def update_one(self, flt, upd, upsert=False):
+                doc = dict(upd.get("$set") or {})
+                doc["_id"] = flt["_id"]
+                self.docs[flt["_id"]] = doc
+
+            def find_one(self, flt=None, proj=None):
+                return self.docs.get((flt or {}).get("_id"))
+
+        coll = _Coll()
+        allapps._s3_snapshot_coll = coll
+        rows = [{"country_id": "22", "operator": "1", "cost": 0.1, "count": 5}]
+        allapps.remember_snapshot("tg", rows, {"22": "India"})
+        await allapps.persist_snapshot("tg", force=True)
+        self.assertIn("s3:tg", coll.docs)
+
+        allapps._s3_last_good.clear()                            # new process
+        await allapps.restore_snapshot("tg")
+        payload = allapps.snapshot_payload("tg")
+        self.assertIsNotNone(payload)
+        self.assertEqual(payload[0], rows)
+        self.assertEqual(payload[1].get("22"), "India")
+        allapps._s3_snapshot_coll = None
 
 
 class CountryCatalogSpeedTests(unittest.IsolatedAsyncioTestCase):
@@ -387,6 +473,84 @@ class HistoryRuntimeTests(AllAppsAndServer4FlowTests):
 
         third = await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:2", message=second.message)
         self.assertEqual(len(country_btns(third)), 5)               # 45 - 40 remaining
+        await asyncio.sleep(0.05)
+
+    async def test_countries_survive_a_provider_outage(self):
+        """Regression: a throttled provider used to blank every country page."""
+        first = await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:0")
+        self.assertIn("Countries", first.message.text)
+        self.assertTrue(allapps.snapshot_payload("tg"))
+
+        async def dead_raw(action, *, lane="rates", **params):
+            return "ERROR"                      # provider throttles everything
+
+        allapps.client._raw_request = dead_raw
+        _expire_offer_caches(allapps.client, allapps._s3_offer_cache)
+
+        again = await _invoke_callback(
+            self.dp, self.storage, self.bot, "s3s:tg:0", message=first.message
+        )
+        self.assertNotIn("Route Busy", again.message.text)
+        self.assertIn("Countries", again.message.text)
+        btns = [b for b in _buttons(again.message.reply_markup)
+                if (b.callback_data or "").startswith("s3c:")]
+        self.assertTrue(btns)
+        await asyncio.sleep(0.05)
+
+    async def test_server4_countries_survive_a_provider_outage(self):
+        first = await _invoke_callback(self.dp, self.storage, self.bot, "s4s:tg:0")
+        self.assertIn("Countries", first.message.text)
+
+        async def dead_raw(action, *, lane="rates", **params):
+            return "ERROR"
+
+        server4.client._raw_request = dead_raw
+        _expire_offer_caches(server4.client, server4._s4_offer_cache)
+
+        again = await _invoke_callback(
+            self.dp, self.storage, self.bot, "s4s:tg:0", message=first.message
+        )
+        self.assertNotIn("Route Busy", again.message.text)
+        self.assertTrue([b for b in _buttons(again.message.reply_markup)
+                         if (b.callback_data or "").startswith("s4c:")])
+        await asyncio.sleep(0.05)
+
+    async def test_country_routes_open_from_snapshot_during_outage(self):
+        """Tapping a country must not need a live provider call either."""
+        first = await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:0")
+
+        async def dead_raw(action, *, lane="rates", **params):
+            return "ERROR"
+
+        allapps.client._raw_request = dead_raw
+        _expire_offer_caches(allapps.client, allapps._s3_offer_cache)
+
+        op = await _invoke_callback(self.dp, self.storage, self.bot, "s3c:tg:22", message=first.message)
+        self.assertIn("Select Operator", op.message.text)
+        cbs = [b.callback_data for b in _buttons(op.message.reply_markup)]
+        self.assertIn("s3o:tg:22:1", cbs)
+        await asyncio.sleep(0.05)
+
+    async def test_snapshot_is_persisted_and_restored_after_restart(self):
+        """A redeploy must not start from an empty country list."""
+        await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:0")
+        await allapps.persist_snapshot("tg", force=True)
+
+        # Simulate a restart: only the Mongo snapshot survives (the catalog is
+        # warmed again on boot, the rate snapshots are not).
+        allapps._s3_last_good.clear()
+        allapps._s3_offer_cache.clear()
+        _expire_offer_caches(allapps.client, {})
+        await allapps.restore_snapshot("tg")
+
+        async def dead_raw(action, *, lane="rates", **params):
+            return "ERROR"
+
+        allapps.client._raw_request = dead_raw
+        page = await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:0")
+        self.assertNotIn("Route Busy", page.message.text)
+        self.assertTrue([b for b in _buttons(page.message.reply_markup)
+                         if (b.callback_data or "").startswith("s3c:")])
         await asyncio.sleep(0.05)
 
     async def test_server4_country_page_uses_numbered_pager_and_cheap_sort(self):

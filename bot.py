@@ -4191,27 +4191,28 @@ async def callback_stats(cq: CallbackQuery):
     joined_txt = joined.strftime("%d %b %Y") if hasattr(joined, "strftime") else "—"
     disc_line = f"{disc:g}% OFF" if disc > 0 else "Not active"
 
-    # Owner layout: one field per line, blank line between fields, nothing
-    # crammed onto a running line (no literal \n, only rich <br> breaks).
+    # Owner layout: exactly one field per line with a single <br> break — no
+    # blank lines between fields (owner: "zyada spacing hata do"), and no
+    # literal \n anywhere.
     text = (
         f"<h2>{tg_icon()} TGA Store | API</h2>"
         "<h3>👤 Account</h3>"
         "<blockquote>"
-        f"👤 <b>Name:</b> {escape(cq.from_user.full_name)}<br><br>"
-        f"💻 <b>Username:</b> {escape(username_txt)}<br><br>"
-        f"🆔 <b>User ID:</b> <code>{cq.from_user.id}</code><br><br>"
-        f"📅 <b>Member since:</b> {joined_txt}<br><br>"
-        f"💰 <b>Your Balance:</b> <code>{format_balance(user)}</code><br><br>"
-        f"💱 <b>Currency:</b> {currency_label}<br><br>"
+        f"👤 <b>Name:</b> {escape(cq.from_user.full_name)}<br>"
+        f"💻 <b>Username:</b> {escape(username_txt)}<br>"
+        f"🆔 <b>User ID:</b> <code>{cq.from_user.id}</code><br>"
+        f"📅 <b>Member since:</b> {joined_txt}<br>"
+        f"💰 <b>Your Balance:</b> <code>{format_balance(user)}</code><br>"
+        f"💱 <b>Currency:</b> {currency_label}<br>"
         f"🏷️ <b>VIP Discount:</b> {disc_line}"
         "</blockquote>"
         "<blockquote>"
-        f"🧾 <b>Total Orders:</b> <code>{total_orders}</code><br><br>"
-        f"💸 <b>Total Spent:</b> <code>{format_balance({'balance': total_spent, 'currency': currency_code})}</code><br><br>"
+        f"🧾 <b>Total Orders:</b> <code>{total_orders}</code><br>"
+        f"💸 <b>Total Spent:</b> <code>{format_balance({'balance': total_spent, 'currency': currency_code})}</code><br>"
         f"🎁 <b>Referrals:</b> <code>{referrals}</code>"
         "</blockquote>"
         "<blockquote>"
-        f"{tg_icon()} <b>Bot:</b> @{get_bot_username()}<br><br>"
+        f"{tg_icon()} <b>Bot:</b> @{get_bot_username()}<br>"
         f"📈 <b>Sales Log:</b> @{SALESLOG}"
         "</blockquote>"
     )
