@@ -92,6 +92,9 @@ from rich_messages import (
     safe_edit_or_send,
     plain_country_label,
 )
+import country_flags
+import server2_settings
+
 from branding import (
     bot_deep_link,
     get_bot_username,
@@ -516,6 +519,7 @@ class AdminTxnState(StatesGroup):
     
 class ServerManage(StatesGroup):
     waiting_profit_margin = State()
+    waiting_s2_key = State()
 
 
 class EditSellRates(StatesGroup):
@@ -1352,8 +1356,38 @@ async def cmd_balance(msg: Message):
         reply_markup=kb,
     )
 # ================= API Configuration (Server 2) =================
-# TGLION_API_KEY / TGLION_ID / TGPVA_API_KEY are imported from config.py and
-# must only be set through environment variables — never hard-code API keys.
+# Credentials are never hard-coded. The admin sets them from the panel
+# (🖥 Servers → 🔑 S2 API Keys) and they are stored in Mongo; the environment
+# variables TGLION_API_KEY / TGLION_ID / TGPVA_API_KEY stay as the fallback.
+_S2_ENV_KEYS = {
+    "tglion_api_key": TGLION_API_KEY,
+    "tglion_id": TGLION_ID,
+    "tgpva_api_key": TGPVA_API_KEY,
+}
+
+
+def s2_cred(field: str) -> str:
+    """Effective Server 2 credential: panel value first, then the env value."""
+    return server2_settings.effective(settings_col, field, _S2_ENV_KEYS.get(field, ""))
+
+
+def s2_keys_summary() -> list[tuple[str, str, str]]:
+    """[(label, masked value, source)] for the admin panel / dashboard."""
+    return server2_settings.status_lines(settings_col, _S2_ENV_KEYS)
+
+
+def _s2_keys_oneliner() -> str:
+    """Compact dashboard line: which Server 2 keys are configured and from where."""
+    short_names = {
+        "TG-Lion API key": "TG-Lion key",
+        "TG-Lion ID": "TG-Lion ID",
+        "TGPVA API key": "TGPVA key",
+    }
+    parts = []
+    for label, masked, source in s2_keys_summary():
+        mark = "✅" if masked != "Not set" else "❌"
+        parts.append(f"{mark} {short_names.get(label, label)} ({source})")
+    return " · ".join(parts)
 
 # --- MASTER COUNTRY MAPPER (250+ COUNTRIES & TERRITORIES) ---
 ISO_COUNTRY_MAP = {
@@ -1507,7 +1541,7 @@ async def fetch_server2_countries(force: bool = False):
 
     session = _s2_session()
     if active_api == "tgpva":
-        url = f"https://tgpva.com/api/user/getCountries?apiKey={TGPVA_API_KEY}"
+        url = f"https://tgpva.com/api/user/getCountries?apiKey={s2_cred('tgpva_api_key')}"
         try:
             async with session.get(url, timeout=10) as resp:
                 data = await resp.json()
@@ -1544,7 +1578,7 @@ async def fetch_server2_countries(force: bool = False):
             print(f"❌ TGPVA Fetch Error: {e}")
                                 
     elif active_api == "tglion":
-        url = f"https://TG-Lion.net?action=available_countries&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
+        url = f"https://TG-Lion.net?action=available_countries&apiKey={s2_cred('tglion_api_key')}&YourID={s2_cred('tglion_id')}"
         try:
             async with session.get(url, timeout=10) as resp:
                 data = await resp.json()
@@ -1753,7 +1787,7 @@ async def check_s2_api_balance():
     try:
         async with aiohttp.ClientSession() as session:
             if active_api == "tgpva":
-                url = f"https://tgpva.com/api/user/getBalance?apiKey={TGPVA_API_KEY}"
+                url = f"https://tgpva.com/api/user/getBalance?apiKey={s2_cred('tgpva_api_key')}"
                 async with session.get(url, timeout=5) as resp:
                     data = await resp.json()
                     if data.get("ok") and "result" in data:
@@ -1764,7 +1798,7 @@ async def check_s2_api_balance():
                         return bal > 0.1, active_api
                         
             elif active_api == "tglion":
-                url = f"https://TG-Lion.net?action=get_balance&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
+                url = f"https://TG-Lion.net?action=get_balance&apiKey={s2_cred('tglion_api_key')}&YourID={s2_cred('tglion_id')}"
                 async with session.get(url, timeout=5) as resp:
                     data = await resp.json()
                     if data.get("status") == "ok":
@@ -1807,7 +1841,7 @@ async def callback_buy_server2(cq: CallbackQuery):
     disc = get_user_discount(cq.from_user.id)
     for c in page_items:
         inr_price = apply_user_discount(c['price'] * USD_TO_INR, cq.from_user.id)
-        btn_text = f"{plain_country_label(c['name'])} (₹{inr_price:.2f})"
+        btn_text = f"{country_flags.label(c['name'])} (₹{inr_price:.2f})"
         kb.button(text=btn_text, callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
     kb.adjust(2)
     
@@ -1891,7 +1925,7 @@ async def srv2_do_search(msg: Message, state: FSMContext):
     kb = InlineKeyboardBuilder()
     for c in results[:20]:
         inr_price = apply_user_discount(c['price'] * USD_TO_INR, msg.from_user.id)
-        kb.button(text=f"{plain_country_label(c['name'])} (₹{inr_price:.2f})", callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
+        kb.button(text=f"{country_flags.label(c['name'])} (₹{inr_price:.2f})", callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
     kb.adjust(2)
     
     # Large buttons for search results navigation
@@ -1927,8 +1961,8 @@ async def srv2_country_info(cq: CallbackQuery):
 
     disc_line = f"<br>🏷️ <b>VIP Discount:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
     text = (
-        f"<h2>{tg_icon()} {c_data['name']} — Server 2</h2>"
-        f"<blockquote>🌐 <b>Country:</b> {c_data['name']}<br>"
+        f"<h2>{tg_icon()} {country_flags.label(c_data['name'])} — Server 2</h2>"
+        f"<blockquote>🌐 <b>Country:</b> {country_flags.label(c_data['name'])}<br>"
         f"🏷️ <b>Price:</b> <code>₹{inr_price:.2f}</code>{disc_line}<br>"
         f"📦 <b>Available Stock:</b> <code>{c_data['qty']} pcs</code><br>"
         f"⚡ <b>Delivery:</b> Instant Number + OTP + 2FA</blockquote>"
@@ -2025,7 +2059,7 @@ async def srv2_buy_number(cq: CallbackQuery):
     async with aiohttp.ClientSession() as session:
         try:
             if active_api == "tgpva":
-                url = f"https://tgpva.com/api/user/getNumber?apiKey={TGPVA_API_KEY}&country={code}"
+                url = f"https://tgpva.com/api/user/getNumber?apiKey={s2_cred('tgpva_api_key')}&country={code}"
                 async with session.get(url, timeout=35) as resp:
                     text_resp = await resp.text()
                     is_error = '"ok":true' not in text_resp.replace(" ", "")
@@ -2040,7 +2074,7 @@ async def srv2_buy_number(cq: CallbackQuery):
                         
             elif active_api == "tglion":
                 safe_code = str(code).lower().strip()
-                url = f"https://TG-Lion.net?action=getNumber&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}&country_code={safe_code}"
+                url = f"https://TG-Lion.net?action=getNumber&apiKey={s2_cred('tglion_api_key')}&YourID={s2_cred('tglion_id')}&country_code={safe_code}"
                 
                 async with session.get(url, timeout=35) as resp:
                     text_resp = await resp.text()
@@ -2122,7 +2156,7 @@ async def s2_request_code(phone_number: str, order_hash: str, active_api: str):
     code, password = None, "None"
     session = _s2_session()
     if active_api == "tgpva":
-        url = f"https://tgpva.com/api/user/getCode?apiKey={TGPVA_API_KEY}&number={phone_number}&hash={order_hash}"
+        url = f"https://tgpva.com/api/user/getCode?apiKey={s2_cred('tgpva_api_key')}&number={phone_number}&hash={order_hash}"
         try:
             async with session.get(url, timeout=15) as resp:
                 text_resp = await resp.text()
@@ -2135,7 +2169,7 @@ async def s2_request_code(phone_number: str, order_hash: str, active_api: str):
             pass
     elif active_api == "tglion":
         safe_num = urllib.parse.quote(str(phone_number).strip())
-        url = f"https://TG-Lion.net?action=getCode&number={safe_num}&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
+        url = f"https://TG-Lion.net?action=getCode&number={safe_num}&apiKey={s2_cred('tglion_api_key')}&YourID={s2_cred('tglion_id')}"
         try:
             async with session.get(url, timeout=15) as resp:
                 text_resp = await resp.text()
@@ -2407,7 +2441,7 @@ async def srv2_get_otp(cq: CallbackQuery):
 async def srv2_logout_device(cq: CallbackQuery):
     phone_number = cq.data.split(":")[1]
     await cq.answer("🔄 Logging out device...", show_alert=False)
-    url = f"https://tgpva.com/api/user/getLogout?apiKey={TGPVA_API_KEY}&number={phone_number}"
+    url = f"https://tgpva.com/api/user/getLogout?apiKey={s2_cred('tgpva_api_key')}&number={phone_number}"
     
     async with aiohttp.ClientSession() as session:
         try:
@@ -2462,7 +2496,7 @@ async def send_country_menu(cq: CallbackQuery, page: int = 0):
     kb = InlineKeyboardBuilder()
     for c in paginated:
         c_price = apply_user_discount(c.get('price', 0), user)
-        kb.button(text=f"{html.escape(plain_country_label(c['name']))} (₹{c_price:g})", callback_data=f"country:{c['name']}")
+        kb.button(text=f"{html.escape(country_flags.label(c['name']))} (₹{c_price:g})", callback_data=f"country:{c['name']}")
     kb.adjust(2)
 
     # Navigation buttons
@@ -2516,8 +2550,8 @@ async def callback_country(cq: CallbackQuery):
     disc = get_user_discount(cq.from_user.id)
     disc_line = f"<br>🏷️ <b>VIP Discount:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
     text = (
-        f"<h2>{tg_icon()} {html.escape(country['name'])} — Server 1</h2>"
-        f"<blockquote>🌍 <b>Country:</b> {html.escape(country['name'])}<br>"
+        f"<h2>{tg_icon()} {html.escape(country_flags.label(country['name']))} — Server 1</h2>"
+        f"<blockquote>🌍 <b>Country:</b> {html.escape(country_flags.label(country['name']))}<br>"
         f"🏷️ <b>Price:</b> <code>₹{c_price:g}</code>{disc_line}<br>"
         f"📦 <b>Available Stock:</b> <code>{country['stock']} pcs</code><br>"
         f"🖥️ <b>Server:</b> Server 1 (Aged Accounts)</blockquote>"
@@ -2581,7 +2615,7 @@ async def callback_buy_start(cq: CallbackQuery, state: FSMContext):
     # 4. Show Terms & Confirmation (Balance & Stock are OK)
     terms_text = (
         "<h2>⚠️ Purchase Terms — Server 1</h2>"
-        f"<blockquote>🌍 <b>Country:</b> {html.escape(country_name)}<br>"
+        f"<blockquote>🌍 <b>Country:</b> {html.escape(country_flags.label(country_name))}<br>"
         f"🏷️ <b>Price:</b> <code>₹{country_price:.2f}</code></blockquote>"
         "<blockquote>📋 <b>Service Policy</b><br>"
         "• 🚫 <b>No Refunds:</b> All completed sales are final.<br>"
@@ -2690,7 +2724,7 @@ async def callback_process_purchase(cq: CallbackQuery, state: FSMContext):
     success_msg = (
         f"<h2>✅ Account Purchased — Server 1</h2>"
         f"<blockquote>{tg_icon()} <b>Service:</b> Telegram (Server 1)<br>"
-        f"🌍 <b>Country:</b> {html.escape(country_name)}<br>"
+        f"🌍 <b>Country:</b> {html.escape(country_flags.label(country_name))}<br>"
         f"📞 <b>Number:</b> <code>+{number_doc['number']}</code><br>"
         f"🏷️ <b>Price Paid:</b> <code>₹{price}</code><br>"
         f"💰 <b>Remaining Balance:</b> <code>₹{new_balance:.2f}</code></blockquote>"
@@ -5447,7 +5481,7 @@ async def show_purchase_logs(cq: CallbackQuery):
     await cq.message.edit_text(text, parse_mode="HTML", reply_markup=kb.as_markup())
 
 # ================= API KEYS (Admin Server 2) =================
-# Same environment-only keys imported from config.py at the top of this file.
+# Credentials come from the admin panel (panel value first, env fallback).
 
 # ================= Admin Server Management =================
 async def get_api_balances():
@@ -5458,7 +5492,7 @@ async def get_api_balances():
     async with aiohttp.ClientSession() as session:
         # Fetch TG-Lion Balance
         try:
-            url1 = f"https://TG-Lion.net?action=get_balance&apiKey={TGLION_API_KEY}&YourID={TGLION_ID}"
+            url1 = f"https://TG-Lion.net?action=get_balance&apiKey={s2_cred('tglion_api_key')}&YourID={s2_cred('tglion_id')}"
             async with session.get(url1, timeout=5) as resp:
                 data = await resp.json()
                 if data.get("status") == "ok":
@@ -5468,7 +5502,7 @@ async def get_api_balances():
             
         # Fetch TGPVA Balance
         try:
-            url2 = f"https://tgpva.com/api/user/getBalance?apiKey={TGPVA_API_KEY}"
+            url2 = f"https://tgpva.com/api/user/getBalance?apiKey={s2_cred('tgpva_api_key')}"
             async with session.get(url2, timeout=5) as resp:
                 data = await resp.json()
                 if data.get("ok") and "result" in data:
@@ -5512,7 +5546,8 @@ async def send_server_dashboard(chat_id, message_id=None):
         f"• <b>Server 4 (New Numbers):</b> <code>{s4.upper()}</code></blockquote>"
         f"<blockquote>⚙️ <b>Server 2 Configuration</b><br>"
         f"• <b>Active Provider:</b> <code>{active_api.upper()}</code><br>"
-        f"• <b>Profit Margin:</b> <code>{profit}%</code></blockquote>"
+        f"• <b>Profit Margin:</b> <code>{profit}%</code><br>"
+        f"• 🔑 <b>API keys:</b> {html.escape(_s2_keys_oneliner())}</blockquote>"
         f"<blockquote>💳 <b>Live API Provider Balances</b><br>"
         f"• 🦁 <b>TG-Lion:</b> <code>{tg_lion_bal}</code><br>"
         f"• 🛡️ <b>TGPVA:</b> <code>{tgpva_bal}</code></blockquote>"
@@ -5528,10 +5563,13 @@ async def send_server_dashboard(chat_id, message_id=None):
     kb.row(
         InlineKeyboardButton(text=f"S4: {'🟢 ON' if s4=='active' else '🔴 OFF'}", callback_data="toggle_s4"),
     )
-    # API Switcher & Profit
+    # API Switcher, Profit & provider keys
     kb.row(
         InlineKeyboardButton(text="🔄 Switch S2 API", callback_data="switch_s2_api"),
         InlineKeyboardButton(text="📈 Set S2 Profit %", callback_data="set_s2_profit")
+    )
+    kb.row(
+        InlineKeyboardButton(text="🔑 S2 API Keys (TG-Lion / TGPVA)", callback_data="s2keys_home"),
     )
     kb.row(
         InlineKeyboardButton(text="🛰️ Manage Server 3 & LZT", callback_data="s3m_home"),
@@ -5588,6 +5626,152 @@ async def set_profit_btn(cq: CallbackQuery, state: FSMContext):
     await cq.message.answer("📈 Send the new profit percentage for Server 2 (e.g., send 20 for 20%):")
     await state.set_state(ServerManage.waiting_profit_margin)
     await cq.answer()
+
+# ---------------- Server 2 API keys (admin panel) ----------------
+_S2_FIELD_TITLES = {
+    "tglion_api_key": ("🦁", "TG-Lion API key"),
+    "tglion_id": ("🦁", "TG-Lion ID"),
+    "tgpva_api_key": ("🛡️", "TGPVA API key"),
+}
+_S2_SOURCE_LABELS = {"panel": "panel", "env": "env", "missing": "not set"}
+
+
+def s2_keys_text() -> str:
+    rows = s2_keys_summary()
+    lines = []
+    for field, (label, _env, _hint) in server2_settings.FIELDS.items():
+        icon = _S2_FIELD_TITLES.get(field, ("🔑", label))[0]
+        _lbl, masked, source = next((r for r in rows if r[0] == label), (label, "Not set", "missing"))
+        lines.append(
+            f"{icon} <b>{label}:</b> <code>{html.escape(masked)}</code> · "
+            f"<code>{_S2_SOURCE_LABELS.get(source, source)}</code>"
+        )
+    active_api = str(server_config().get("s2_api", "tgpva")).upper()
+    return (
+        "<h2>🔑 Server 2 API Keys</h2>"
+        "<blockquote>Server 2 uses <b>TG-Lion</b> and <b>TGPVA</b>. Set either key here — "
+        "it is stored in the bot database and applied immediately, no redeploy needed. "
+        "Only the last 4 characters are ever shown.</blockquote>"
+        "<blockquote>" + "<br>".join(lines) +
+        f"<br>⚙️ <b>Active provider:</b> <code>{active_api}</code></blockquote>"
+        "<p>👇 <i>Tap a key to set or replace it:</i></p>"
+    )
+
+
+def s2_keys_markup() -> InlineKeyboardMarkup:
+    rows = s2_keys_summary()
+    kb = InlineKeyboardBuilder()
+    for field, (label, _env, _hint) in server2_settings.FIELDS.items():
+        icon = _S2_FIELD_TITLES.get(field, ("🔑", label))[0]
+        kb.row(InlineKeyboardButton(text=f"{icon} Set {label}", callback_data=f"s2key:set:{field}"))
+    clearable = [f for f in server2_settings.FIELDS
+                 if any(r[0] == server2_settings.FIELDS[f][0] and r[2] == "panel" for r in rows)]
+    if clearable:
+        kb.row(*[
+            InlineKeyboardButton(
+                text=f"🗑 {_S2_FIELD_TITLES.get(f, ('', f))[1]}",
+                callback_data=f"s2key:clear:{f}",
+            )
+            for f in clearable
+        ])
+    kb.row(
+        InlineKeyboardButton(text="🔄 Switch S2 API", callback_data="switch_s2_api"),
+        InlineKeyboardButton(text="🔄 Refresh", callback_data="s2keys_home"),
+    )
+    kb.row(InlineKeyboardButton(text="⬅️ Servers", callback_data="refresh_dashboard"))
+    return kb.as_markup()
+
+
+async def render_s2_keys(target: Message, edit: bool = True):
+    text = s2_keys_text()          # RichBot converts premium emoji on send
+    if edit:
+        return await safe_edit_or_send(bot, target, text, reply_markup=s2_keys_markup())
+    return await target.answer(text, reply_markup=s2_keys_markup(), parse_mode="HTML")
+
+
+@dp.callback_query(F.data == "s2keys_home")
+async def s2_keys_home(cq: CallbackQuery, state: FSMContext):
+    if not is_admin(cq.from_user.id):
+        return await cq.answer("Access denied", show_alert=True)
+    await state.clear()
+    await cq.answer()
+    await render_s2_keys(cq.message, edit=True)
+
+
+@dp.callback_query(F.data.startswith("s2key:set:"))
+async def s2_key_set(cq: CallbackQuery, state: FSMContext):
+    if not is_admin(cq.from_user.id):
+        return await cq.answer("Access denied", show_alert=True)
+    field = cq.data.split(":", 2)[2]
+    if field not in server2_settings.FIELDS:
+        return await cq.answer("Unknown key", show_alert=True)
+    label, _env, hint = server2_settings.FIELDS[field]
+    await state.set_state(ServerManage.waiting_s2_key)
+    await state.update_data(s2_key_field=field, s2_key_msg=cq.message.message_id,
+                            s2_key_chat=cq.message.chat.id)
+    await cq.answer()
+    await cq.message.answer(
+        f"🔑 <b>Send the new {label}</b>\n"
+        f"<blockquote>{hint}<br>"
+        "It will be masked in the panel and never written to logs.</blockquote>",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✖️ Cancel", callback_data="s2keys_home"),
+        ]]),
+    )
+
+
+@dp.message(StateFilter(ServerManage.waiting_s2_key))
+async def save_s2_key(msg: Message, state: FSMContext):
+    if not is_admin(msg.from_user.id):
+        await state.clear()
+        return await msg.answer("❌ Not authorized.")
+    data = await state.get_data()
+    field = data.get("s2_key_field")
+    label = server2_settings.FIELDS.get(field, ("the key", "", ""))[0]
+    try:
+        await asyncio.to_thread(server2_settings.set_value, settings_col, field, msg.text, msg.from_user.id)
+    except ValueError as exc:
+        return await msg.answer(f"❌ {exc}\n\nSend the value again or /admin to cancel.")
+    except Exception as exc:
+        logger.warning("s2 key save failed: %r", exc)
+        return await msg.answer("❌ Could not save that key. Please try again.")
+    # A new key must be used on the very next tap, not after the cache expires.
+    _s2_countries_cache.update(t=0.0, rows=[], api="")
+    invalidate_cache()
+    await state.clear()
+    try:
+        await msg.delete()          # never leave a raw key sitting in the chat
+    except Exception:
+        pass
+    await msg.answer(f"✅ <b>{label}</b> saved. Server 2 will use it right away.",
+                     parse_mode="HTML")
+    chat_id, message_id = data.get("s2_key_chat"), data.get("s2_key_msg")
+    if chat_id and message_id:
+        try:
+            await bot.edit_message_text(
+                s2_keys_text(), chat_id=chat_id, message_id=message_id,
+                reply_markup=s2_keys_markup(), parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+
+@dp.callback_query(F.data.startswith("s2key:clear:"))
+async def s2_key_clear(cq: CallbackQuery, state: FSMContext):
+    if not is_admin(cq.from_user.id):
+        return await cq.answer("Access denied", show_alert=True)
+    field = cq.data.split(":", 2)[2]
+    if field not in server2_settings.FIELDS:
+        return await cq.answer("Unknown key", show_alert=True)
+    label = server2_settings.FIELDS[field][0]
+    await asyncio.to_thread(server2_settings.clear_value, settings_col, field, cq.from_user.id)
+    _s2_countries_cache.update(t=0.0, rows=[], api="")
+    invalidate_cache()
+    await state.clear()
+    await render_s2_keys(cq.message, edit=True)
+    await cq.answer(f"{label} cleared — env value applies again")
+
 
 @dp.message(StateFilter(ServerManage.waiting_profit_margin))
 async def save_profit_margin(msg: Message, state: FSMContext):

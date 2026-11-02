@@ -1,0 +1,281 @@
+"""Standalone harness: exercise the Server 2 API-key admin panel for real.
+
+``bot.py`` builds its Mongo client, dispatcher and handlers at import time, so
+the harness stubs ``pymongo.MongoClient`` with an in-memory fake, imports the
+real bot module and then feeds real callback/message updates through its
+dispatcher.  It is run as a subprocess from
+``tests/test_server2_admin_panel.py`` so the stub never leaks into the normal
+test process.
+
+Run manually:  BOT_TOKEN=1:x ADMIN_IDS=9999 MONGO_URI=mongodb://x/db \
+               python3 -m tests.bot_panel_harness
+"""
+
+import asyncio
+import copy
+import os
+import pathlib
+import sys
+import types
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "tests"))
+
+import pymongo  # noqa: E402
+
+
+class _Cursor(list):
+    def sort(self, *a, **k):
+        return self
+
+    def limit(self, *a, **k):
+        return self
+
+
+class _Collection:
+    def __init__(self):
+        self.docs = []
+
+    @staticmethod
+    def _match(doc, flt):
+        for key, value in (flt or {}).items():
+            if isinstance(value, dict):
+                continue
+            if doc.get(key) != value:
+                return False
+        return True
+
+    def find_one(self, flt=None, proj=None):
+        for doc in self.docs:
+            if self._match(doc, flt):
+                return copy.deepcopy(doc)
+        return None
+
+    def find(self, *a, **k):
+        return _Cursor(copy.deepcopy(d) for d in self.docs)
+
+    def insert_one(self, doc):
+        self.docs.append(copy.deepcopy(doc))
+        return types.SimpleNamespace(inserted_id=doc.get("_id"))
+
+    def update_one(self, flt, upd, upsert=False):
+        for doc in self.docs:
+            if self._match(doc, flt):
+                if "$set" in upd:
+                    doc.update(copy.deepcopy(upd["$set"]))
+                return types.SimpleNamespace(modified_count=1, matched_count=1)
+        if upsert:
+            base = {k: v for k, v in (flt or {}).items() if not isinstance(v, dict)}
+            if "$set" in upd:
+                base.update(copy.deepcopy(upd["$set"]))
+            self.docs.append(base)
+            return types.SimpleNamespace(modified_count=1, matched_count=0)
+        return types.SimpleNamespace(modified_count=0, matched_count=0)
+
+    def find_one_and_update(self, flt, upd, **k):
+        doc = self.find_one(flt)
+        self.update_one(flt, upd, upsert=bool(k.get("upsert")))
+        return doc
+
+    def update_many(self, *a, **k):
+        return types.SimpleNamespace(modified_count=0)
+
+    def replace_one(self, *a, **k):
+        return types.SimpleNamespace(modified_count=0)
+
+    def delete_one(self, *a, **k):
+        return types.SimpleNamespace(deleted_count=0)
+
+    def delete_many(self, *a, **k):
+        return types.SimpleNamespace(deleted_count=0)
+
+    def count_documents(self, flt=None):
+        return sum(1 for d in self.docs if self._match(d, flt))
+
+    def aggregate(self, *a, **k):
+        return []
+
+    def create_index(self, *a, **k):
+        return "index"
+
+    def bulk_write(self, *a, **k):
+        return types.SimpleNamespace()
+
+    def drop(self):
+        self.docs = []
+
+
+class _Database:
+    def __init__(self):
+        self.cols = {}
+
+    def __getitem__(self, name):
+        return self.cols.setdefault(name, _Collection())
+
+
+class _MongoClient:
+    def __init__(self, *a, **k):
+        self.dbs = {}
+
+    def __getitem__(self, name):
+        return self.dbs.setdefault(name, _Database())
+
+    def get_database(self, name=None, **k):
+        return self[name or "bot"]
+
+    def list_database_names(self):
+        return ["bot"]
+
+    def drop_database(self, *a, **k):
+        pass
+
+    def close(self):
+        pass
+
+
+pymongo.MongoClient = _MongoClient
+
+from aiogram.fsm.context import FSMContext  # noqa: E402
+from aiogram.fsm.storage.base import StorageKey  # noqa: E402
+from aiogram.fsm.storage.memory import MemoryStorage  # noqa: E402
+
+import bot as bot_module  # noqa: E402
+from test_allapps_and_server4 import FakeMessage  # noqa: E402
+
+ADMIN_ID = 9999
+STORE = MemoryStorage()
+
+
+class _Call:
+    """Minimal CallbackQuery stand-in that also accepts ``answer()`` kwargs."""
+
+    def __init__(self, data, user_id, message):
+        self.id = "cb"
+        self.data = data
+        self.from_user = types.SimpleNamespace(id=user_id, username="admin", full_name="Admin")
+        self.message = message
+        self.toasts = []
+
+    async def answer(self, text=None, show_alert=False, **kwargs):
+        self.toasts.append((text, show_alert))
+
+
+def _state(chat_id=ADMIN_ID, user_id=ADMIN_ID):
+    return FSMContext(storage=STORE, key=StorageKey(bot_id=7, chat_id=chat_id, user_id=user_id))
+
+
+async def invoke_callback(data, user_id=ADMIN_ID, message=None):
+    call = _Call(data, user_id, message or FakeMessage(chat_id=user_id, user_id=user_id))
+    state = _state(user_id=user_id)
+    for handler in bot_module.dp.callback_query.handlers:
+        matched = True
+        for flt in handler.filters:
+            try:
+                if not await flt.call(call):
+                    matched = False
+                    break
+            except Exception:
+                matched = False
+                break
+        if matched:
+            kwargs = {"state": state} if "state" in handler.params else {}
+            await handler.call(call, **kwargs)
+            return call
+    raise AssertionError(f"no callback handler matched {data!r}")
+
+
+async def _raw_state(user_id):
+    """aiogram resolves state filters through the dispatcher's ``raw_state``."""
+    data = await STORE.get_data(StorageKey(bot_id=7, chat_id=user_id, user_id=user_id))
+    return await STORE.get_state(StorageKey(bot_id=7, chat_id=user_id, user_id=user_id))
+
+
+async def invoke_message(text, user_id=ADMIN_ID, handler_name=None):
+    msg = FakeMessage(chat_id=user_id, user_id=user_id, text=text)
+    state = _state(user_id=user_id)
+    raw_state = await _raw_state(user_id)
+    for handler in bot_module.dp.message.handlers:
+        if handler_name and getattr(handler.callback, "__name__", "") != handler_name:
+            continue
+        matched = True
+        for flt in handler.filters:
+            try:
+                if not await flt.call(msg, raw_state=raw_state):
+                    matched = False
+                    break
+            except TypeError:
+                try:
+                    if not await flt.call(msg):
+                        matched = False
+                        break
+                except Exception:
+                    matched = False
+                    break
+            except Exception:
+                matched = False
+                break
+        if matched:
+            kwargs = {"state": state} if "state" in handler.params else {}
+            await handler.call(msg, **kwargs)
+            return msg
+    raise AssertionError(f"no message handler matched {text!r}")
+
+
+async def main():
+    # No network: the panel only edits/answers messages.
+    async def _noop(*a, **k):
+        return None
+
+    bot_module.bot.edit_message_text = _noop
+    bot_module.bot.send_message = _noop
+    bot_module.server2_settings.invalidate()
+
+    # 1. Panel opens and lists all three credentials.
+    call = await invoke_callback("s2keys_home")
+    assert call.message.text and "Server 2 API Keys" in call.message.text, call.message.text
+    labels = [b.text for row in call.message.reply_markup.inline_keyboard for b in row]
+    assert any("TG-Lion" in label for label in labels), labels
+    assert any("TGPVA" in label for label in labels), labels
+    print("PANEL OPEN OK", labels)
+
+    # 2. Admin taps "set TGPVA key" -> prompt -> sends the key.
+    prompt = await invoke_callback("s2key:set:tgpva_api_key")
+    assert prompt.message.answers, "no prompt sent"
+    assert "TGPVA" in prompt.message.answers[-1].text.replace("\u2011", "-")
+    saved = await invoke_message("panel-key-9876", handler_name="save_s2_key")
+    assert saved.answers, "no confirmation"
+    doc = bot_module.settings_col.find_one({"_id": "server2_api"})
+    assert doc and doc.get("tgpva_api_key") == "panel-key-9876", doc
+    assert bot_module.s2_cred("tgpva_api_key") == "panel-key-9876"
+    print("SET OK", bot_module._s2_keys_oneliner())
+
+    # 3. The key is masked in the panel, never printed in full.
+    panel = await invoke_callback("s2keys_home")
+    assert "9876" in panel.message.text and "panel-key" not in panel.message.text, panel.message.text
+    print("MASK OK")
+
+    # 4. Invalid value is rejected and the old key survives.
+    await invoke_callback("s2key:set:tglion_id")
+    rejected = await invoke_message("not-a-number", handler_name="save_s2_key")
+    assert rejected.answers and "number" in rejected.answers[-1].text.lower()
+    assert bot_module.s2_cred("tglion_id") == ""
+    print("VALIDATION OK")
+
+    # 5. Clearing falls back to the environment value.
+    os.environ["TGPVA_API_KEY"] = "env-key-4321"
+    bot_module._S2_ENV_KEYS["tgpva_api_key"] = "env-key-4321"
+    await invoke_callback("s2key:clear:tgpva_api_key")
+    assert bot_module.s2_cred("tgpva_api_key") == "env-key-4321"
+    print("CLEAR OK")
+
+    # 6. Non-admins are refused.
+    denied = await invoke_callback("s2keys_home", user_id=1234)
+    assert denied.toasts and denied.toasts[0][1] is True, denied.toasts
+    print("AUTH OK")
+
+    print("PANEL OK")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

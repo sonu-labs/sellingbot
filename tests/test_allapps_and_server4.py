@@ -740,11 +740,17 @@ class RestrictedFlagsAndRichTransportTests(unittest.IsolatedAsyncioTestCase):
             flag_uni = "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in a2)
             self.assertEqual(rm.emoji_id(flag_uni), cid)
 
-        # UK constituent subdivision flags must resolve to RestrictedEmoji.txt IDs
-        self.assertIn("5229192892710402006", allapps.flag_for("England"))
-        self.assertIn("5226852401822057871", allapps.flag_for("Scotland"))
-        self.assertIn("5228957348113955582", allapps.flag_for("Wales"))
-        self.assertIn("5229192892710402006", server4.flag_for("England"))
+        # Country rows show the plain Unicode flag: a restricted flag can never
+        # be rendered by a bot (neither as <tg-emoji> nor as a button icon).
+        self.assertEqual(allapps.flag_for("England"), "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F")
+        self.assertEqual(server4.flag_for("England"), allapps.flag_for("England"))
+        self.assertEqual(allapps.flag_for("India"), "🇮🇳")
+        self.assertEqual(server4.flag_for("India"), "🇮🇳")
+        # ... and the premium ids are still wired in the flag packs
+        self.assertIn("5229192892710402006", allapps.CUSTOM_FLAG_UNICODE_EMOJI_IDS.get(
+            "\U0001F3F4\U000E0067\U000E0062\U000E0065\U000E006E\U000E0067\U000E007F", ""))
+        self.assertIn("5226852401822057871", allapps.flag_unicode_id("Scotland"))
+        self.assertIn("5228957348113955582", allapps.flag_unicode_id("Wales"))
 
         # provider.py must have no hardcoded API key
         prov_src = (root / "provider.py").read_text(encoding="utf-8")

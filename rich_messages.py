@@ -325,28 +325,41 @@ def _fallback_premium_tag(token: str) -> str:
 
 
 def _replace_unmapped_emoji(text: str) -> str:
-    """Replace every remaining (unmapped) emoji with a Premium fallback."""
+    """Replace every remaining (unmapped) emoji with a Premium fallback.
+
+    Plain flags are the exception: they are *restricted* custom emoji for
+    Telegram bots (the id is accepted but never rendered), so a flag is always
+    kept as a plain Unicode flag instead of being swapped for a Premium globe.
+    """
 
     def repl(match: re.Match) -> str:
         token = match.group(0)
-        if token in _KEEP_PLAIN_SYMBOLS:
+        if token in _KEEP_PLAIN_SYMBOLS or _is_flag_token(token):
             return token
         return _fallback_premium_tag(token)
 
     return _UNMAPPED_EMOJI_RE.sub(repl, text)
 
 
-def strip_plain_emoji(text: str) -> str:
+def strip_plain_emoji(text: str, keep_flags: bool = False) -> str:
     """Remove emoji from plain-text surfaces that cannot show Premium emoji.
 
     Used for callback-query toasts/alerts (``answerCallbackQuery`` has no
     custom-emoji support) and for button labels, where the Premium icon is
     carried separately by ``icon_custom_emoji_id``.
+
+    ``keep_flags`` keeps plain country flags: they are restricted custom emoji
+    for bots, so the only way to show a flag is as a plain Unicode flag inside
+    the label itself.
     """
 
     def repl(match: re.Match) -> str:
         token = match.group(0)
-        return token if token in _KEEP_PLAIN_SYMBOLS else ""
+        if token in _KEEP_PLAIN_SYMBOLS:
+            return token
+        if keep_flags and _is_flag_token(token):
+            return token
+        return ""
 
     cleaned = _EMOJI_PATTERN.sub(repl, str(text or ""))
     cleaned = _UNMAPPED_EMOJI_RE.sub(repl, cleaned)
@@ -387,8 +400,10 @@ def _premium_text(text: str) -> str:
     for index in range(0, len(parts), 2):
         replaced = _EMOJI_PATTERN.sub(
             lambda match: (
-                f'<tg-emoji emoji-id="{EMOJI_IDS[match.group(0)]}">'
-                f"{match.group(0)}</tg-emoji>"
+                match.group(0)
+                if _is_flag_token(match.group(0))   # flags stay plain (see above)
+                else f'<tg-emoji emoji-id="{EMOJI_IDS[match.group(0)]}">'
+                     f"{match.group(0)}</tg-emoji>"
             ),
             parts[index],
         )
@@ -594,6 +609,10 @@ def premium_button(
         stripped_text = stripped_text[2:].strip()
 
     for symbol in _SORTED_EMOJIS:
+        # A flag is a restricted custom emoji: it can only be shown as plain
+        # text, so it is never turned into the button icon.
+        if _is_flag_token(symbol):
+            continue
         if stripped_text.startswith(symbol):
             if not custom_id:
                 custom_id = EMOJI_IDS[symbol]
@@ -606,17 +625,16 @@ def premium_button(
     # a normal emoji never sits next to the Premium icon.
     if not custom_id:
         for symbol in _SORTED_EMOJIS:
+            if _is_flag_token(symbol):
+                continue
             if symbol in stripped_text:
                 custom_id = EMOJI_IDS[symbol]
                 break
     if not custom_id:
         unmapped = _UNMAPPED_EMOJI_RE.search(stripped_text)
-        if unmapped and unmapped.group(0) not in _KEEP_PLAIN_SYMBOLS:
-            custom_id = (
-                _GLOBE_PREMIUM_ID
-                if _is_flag_token(unmapped.group(0))
-                else _FALLBACK_PREMIUM_ID
-            )
+        if (unmapped and unmapped.group(0) not in _KEEP_PLAIN_SYMBOLS
+                and not _is_flag_token(unmapped.group(0))):
+            custom_id = _FALLBACK_PREMIUM_ID
 
     # Secondary detection for buttons without a leading emoji
     if not custom_id:
@@ -645,7 +663,7 @@ def premium_button(
         updates["icon_custom_emoji_id"] = custom_id
     # Remove every emoji character from the visible label (the Premium icon
     # above carries it now) and collapse the leftover spacing.
-    cleaned_text = strip_plain_emoji(stripped_text)
+    cleaned_text = strip_plain_emoji(stripped_text, keep_flags=True)
     cleaned_text = re.sub(r"\s+", " ", cleaned_text).strip(" ·-")
     # Drop the typographic arrow characters from the visible label — the
     # Premium arrow icon above already shows the direction.

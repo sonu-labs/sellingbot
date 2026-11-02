@@ -19,6 +19,8 @@ from aiogram.types import (
 )
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+import country_flags
+
 try:
     from bson import ObjectId
 except Exception:  # pragma: no cover - bson always ships with pymongo
@@ -499,6 +501,10 @@ def premiumize_text(text: str) -> str:
         flags=re.I | re.S,
     )
     for emoji in sorted(CUSTOM_EMOJI_IDS, key=len, reverse=True):
+        if country_flags.is_flag(emoji):
+            # Flags are restricted custom emoji: a <tg-emoji> flag never renders
+            # for bots, so the plain Unicode flag is kept exactly as it is.
+            continue
         eid = str(CUSTOM_EMOJI_IDS.get(emoji) or "").strip()
         if eid and emoji in out:
             out = out.replace(emoji, _premium_tag(emoji, eid))
@@ -525,12 +531,13 @@ def _button_parts(text: str):
     if m:
         return text[m.end():], m.group(1)
     for emoji in sorted(CUSTOM_EMOJI_IDS, key=len, reverse=True):
+        # Flags are restricted custom emoji — as a button icon they render as
+        # nothing at all, so a flag stays inside the visible label instead.
+        if country_flags.is_flag(emoji):
+            continue
         eid = str(CUSTOM_EMOJI_IDS.get(emoji) or "").strip()
         if eid and text.startswith(emoji):
             return text[len(emoji):].lstrip(), eid
-    for flag, eid in _flag_unicode_to_id().items():
-        if text.startswith(flag):
-            return text[len(flag):].lstrip(), eid
     return text, None
 
 
@@ -603,14 +610,24 @@ def flag_for(name: str) -> str:
         except Exception as e:
             print(f"[server3] country flag map load failed: {e!r}")
     n = norm(name)
-    raw = _flag_cache.get(n) or _flag_cache.get(n.replace(" virtual", "")) or "🌍"
+    raw = _flag_cache.get(n) or _flag_cache.get(n.replace(" virtual", ""))
     raw = CUSTOM_FLAG_NAME_ALIASES.get(n, raw)
-    unicode_map = _flag_unicode_to_id()
-    eid = str(unicode_map.get(raw) or "").strip()
-    if not eid:
-        a2 = _flag_alpha2_cache.get(n) or _flag_alpha2_cache.get(n.replace(" virtual", ""))
-        eid = str(CUSTOM_FLAG_EMOJI_IDS.get(a2 or "") or "").strip()
-    return _premium_tag(raw, eid) if eid else raw
+    if raw:
+        return raw
+    # Unknown to the bundled tables: the shared plain-flag map may still know it.
+    return country_flags.flag(name) or "🌍"
+
+
+def flag_unicode_id(name: str) -> str:
+    """Premium (restricted) custom-emoji id of a flag, if the packs have one."""
+    raw = flag_for(name)
+    eid = str(_flag_unicode_to_id().get(raw) or "").strip()
+    if eid:
+        return eid
+    a2 = country_flags.alpha2_for(name)
+    if len(a2) == 2:
+        return str(CUSTOM_FLAG_EMOJI_IDS.get(a2.upper()) or "")
+    return ""
 
 
 
