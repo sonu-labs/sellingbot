@@ -710,31 +710,51 @@ class TemporaClient:
             return dict(self._cache["countries_map"][1])
 
         ops = await self._operators()
-        candidates: list[str | None] = list(ops[:4]) + [None]
+        # ``None`` == the bare (operator-less) gateway call.
+        candidates: list[str | None] = list(dict.fromkeys([*ops[:4], None]))
         merged: dict[str, str] = {}
         fatal_err = None
         transient_errs = 0
 
-        for op in candidates:
+        async def _fetch(op: str | None):
             nkey = f"cnt_op:{op or 'bare'}"
             if self._neg_get(nkey):
-                continue
+                return op, None, None
             kw = {"operator": op} if op is not None else {}
             data, err, _ = await self._json_request("getCountries", lane="rates", **kw)
+            return op, data, err
+
+        def _ingest(op: str | None, data, err: str | None) -> bool:
+            """Merge one response; return True when it produced countries."""
+            nonlocal fatal_err, transient_errs
+            nkey = f"cnt_op:{op or 'bare'}"
             if err in _FATAL_ERRORS:
                 fatal_err = err
-                break
+                return False
             if err in _ROUTING_ERRORS:
                 self._neg_set(nkey, err)
-                continue
+                return False
             if err in _TRANSIENT_ERRORS:
                 transient_errs += 1
-                continue
-            items = catalog_items(data, "countries") if data is not None else []
-            for cid, cname in items:
+                return False
+            before = len(merged)
+            for cid, cname in (catalog_items(data, "countries") if data is not None else []):
                 merged.setdefault(str(cid), str(cname).strip())
-            if merged:
-                break
+            return len(merged) > before
+
+        # Fast path: one gateway call usually returns the whole map, so try the
+        # first operator alone.  Everything else is only fallback.
+        first_op = candidates[0]
+        op, data, err = await _fetch(first_op)
+        if not _ingest(op, data, err):
+            rest = [c for c in candidates[1:] if not self._neg_get(f"cnt_op:{c or 'bare'}")]
+            if rest and not fatal_err:
+                # Fallbacks used to run one-after-another (up to 4 extra
+                # round-trips = several seconds of "loading").  Fire them
+                # together instead: same result, one round-trip of waiting.
+                for op, data, err in await asyncio.gather(*(_fetch(c) for c in rest)):
+                    if _ingest(op, data, err):
+                        break
 
         if not merged:
             if fatal_err:

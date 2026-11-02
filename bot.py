@@ -5,6 +5,7 @@ import logging
 import bcrypt
 from bson import ObjectId
 import os
+import sys
 import asyncio
 import aiohttp
 from aiogram.types import InlineKeyboardButton
@@ -68,6 +69,14 @@ from config import (
     TEMPORASMS_API_KEY, OTP_MARKUP_PERCENT, TGLION_API_KEY, TGLION_ID, TGPVA_API_KEY,
     USD_TO_INR,
 )
+from startup_report import (
+    build_restart_report,
+    detect_host,
+    format_duration as format_span,
+    git_commit_short,
+    seconds_between,
+    send_restart_report,
+)
 from rich_messages import (
     RichBot,
     TELEGRAM_EMOJI_ID,
@@ -118,6 +127,10 @@ SALESLOG = SALES_LOG_CHANNEL
 ADMINLOG = ADMIN_LOG_ID
 logger = logging.getLogger("sellingbot")
 BOT_STARTED_AT = datetime.now(timezone.utc)
+# Captured at import time: lets the startup report show a real boot duration
+# (import + Mongo connect + handler registration + Telegram handshake).
+PROCESS_STARTED_AT = BOT_STARTED_AT
+BOT_VERSION = (os.getenv("BOT_VERSION") or "3.0").strip()
 SMM_BACKGROUND_TASK = None
 
 
@@ -7337,6 +7350,91 @@ async def _start_health_server():
     return runner
 
 
+# ===== Startup / restart report =====
+def _restart_services() -> list[dict]:
+    """Service switches shown in the restart report (never raises)."""
+    try:
+        features = bot_features() or {}
+        config = server_config() or {}
+    except Exception:
+        features, config = {}, {}
+    store_on = bool(features.get("store_enabled", config.get("store_status", "on") != "off"))
+    server2_api = str(config.get("s2_api") or "tgpva").upper()
+    return [
+        {"name": "Server 1", "detail": "Dashboard & Wallet", "online": True},
+        {"name": "Server 2", "detail": f"Virtual Numbers · {server2_api}", "online": True},
+        {"name": "Server 3", "detail": "All Apps OTP", "online": True},
+        {"name": "Server 4", "detail": "Instant Numbers", "online": True},
+        {"name": "WhatsApp", "detail": "OTP & Accounts",
+         "online": bool(features.get("whatsapp_enabled", True))},
+        {"name": "SMM Panel", "detail": "Social Boosting",
+         "online": bool(features.get("smm_enabled", True))},
+        {"name": "Digital Store", "detail": "Products & Files", "online": store_on},
+    ]
+
+
+def _record_boot(now: datetime, commit: str) -> tuple[int, float | None]:
+    """Persist this boot and return ``(session_number, previous_session_seconds)``."""
+    previous_seconds = None
+    session = 1
+    try:
+        previous = settings_col.find_one({"_id": "bot_runtime"}) or {}
+        previous_seconds = seconds_between(previous.get("started_at"), now)
+        session = int(previous.get("sessions") or 0) + 1
+        settings_col.update_one(
+            {"_id": "bot_runtime"},
+            {"$set": {
+                "started_at": now,
+                "sessions": session,
+                "pid": os.getpid(),
+                "version": BOT_VERSION,
+                "commit": commit,
+                "host": detect_host(),
+            }},
+            upsert=True,
+        )
+    except Exception as exc:
+        print(f"[startup] could not store boot record: {exc!r}", flush=True)
+    return session, previous_seconds
+
+
+async def _announce_restart() -> None:
+    """Tell every admin that the bot has restarted (professional report card)."""
+    now = datetime.now(timezone.utc)
+    commit = git_commit_short()
+    session, previous_seconds = _record_boot(now, commit)
+    recipients: list[int] = []
+    for raw_id in [*sync_admin_ids(), ADMINLOG]:
+        try:
+            chat_id = int(raw_id)
+        except (TypeError, ValueError):
+            continue
+        if chat_id not in recipients:
+            recipients.append(chat_id)
+    services = _restart_services()
+    text = build_restart_report(
+        restart_time=now,
+        boot_seconds=seconds_between(PROCESS_STARTED_AT, now),
+        uptime_seconds=seconds_between(BOT_STARTED_AT, now),
+        session=session,
+        previous_seconds=previous_seconds,
+        pid=os.getpid(),
+        version=BOT_VERSION,
+        commit=commit,
+        runtime=f"Python {sys.version.split()[0]}",
+        host=detect_host(),
+        services=services,
+        recipients=len(recipients),
+        bot_username=BOTUSER,
+    )
+    delivered = await send_restart_report(bot, recipients, text)
+    print(
+        f"[startup] restart report delivered to {delivered}/{len(recipients)} chat(s) — "
+        f"session #{session}, build {commit or 'unknown'}, boot {format_span(seconds_between(PROCESS_STARTED_AT, now))}",
+        flush=True,
+    )
+
+
 # ===== Bot Runner =====
 async def main():
     global BOT_STARTED_AT, SMM_BACKGROUND_TASK, BOTUSER
@@ -7384,6 +7482,11 @@ async def main():
     otp_task = None
     if otp_background_task:
         otp_task = asyncio.create_task(otp_background_task(), name="otp-status-checker")
+    # Startup is complete: report the restart to the admins exactly once.
+    try:
+        await _announce_restart()
+    except Exception as exc:
+        print(f"[startup] restart report skipped: {exc!r}", flush=True)
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:

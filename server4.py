@@ -637,8 +637,9 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             a["stock"] += r["count"]
 
         def order(a):
-            n = norm(a["name"]).replace(" virtual", "")
-            return (PRIORITY_COUNTRIES.index(n) if n in PRIORITY_COUNTRIES else 999, n)
+            # Cheapest country first, most expensive last (owner request);
+            # the name is only a tie-breaker so the list stays stable.
+            return (float(a["min_price"]), norm(a["name"]).replace(" virtual", ""))
         return sorted(agg.values(), key=order)
 
     async def country_rows(sid, full=False):
@@ -1503,27 +1504,46 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
         except Exception as e:
             print(f"[server4] full warm {sid} skipped: {e!r}")
 
-    async def render_countries(target, sid, page=0, query=None, full=False, fast=False):
+    def country_pager(kb, sid, page, pages):
+        """Numbered page buttons (1, 2, • 3 •, 4 …) like the Server 2 grid."""
+        nav = []
+        for idx in range(pages):
+            if idx == page:
+                nav.append(btn(f"• {idx + 1} •", "s4n"))
+            else:
+                nav.append(btn(str(idx + 1), f"s4s:{sid}:{idx}"))
+        for i in range(0, len(nav), 8):
+            kb.row(*nav[i:i + 8])
+
+    async def render_countries(target, sid, page=0, query=None, full=True, fast=False):
+        """Every country in one list: 20 per page, cheapest first, numbered pages.
+
+        No separate "All Countries" button and no country search: the complete
+        provider snapshot is paged, with the top regions shown instantly while a
+        cold snapshot finishes warming in the background.
+        """
         cat = await client.services()
         svc = cat.get(sid)
         if not svc:
             return await render_root(target)
         svc_title = entry_name(svc, sid)
         title = escape(svc_title)
-        # "All Countries" must never block on a ~200-country provider scan:
-        # show the priority countries instantly and warm the full list.
-        loading_all = False
-        if full and not _cache_fresh(_s4_offer_cache.get((sid, True)), RATE_CACHE_TTL):
+        svc_icon = _lf.app_html(svc_title, app_custom_emoji_id(svc_title))
+
+        snapshot_ready = _cache_fresh(_s4_offer_cache.get((sid, True)), RATE_CACHE_TTL) \
+            or client.has_cached(f"offers:{sid}:1", max_age=RATE_CACHE_TTL)
+        loading_all = not snapshot_ready
+        if loading_all:
             spawn(_warm_full(sid))
-            full = False
-            loading_all = True
         try:
             if query:
                 rows = await asyncio.wait_for(country_rows_query(sid, query), 20)
             else:
-                if not client.has_cached(f"offers:{sid}:{int(full)}"):
+                if not client.has_cached(f"offers:{sid}:{1 if snapshot_ready else 0}"):
                     await edit(target, f"<h2>⏳ {title}</h2><blockquote>Loading live countries &amp; rates…</blockquote>")
-                rows = await asyncio.wait_for(country_rows(sid, full=full), 25)
+                rows = await asyncio.wait_for(
+                    country_rows(sid, full=snapshot_ready), 25 if snapshot_ready else 14
+                )
         except (ProviderUnavailable, asyncio.TimeoutError):
             # Never dead-end on "Route Busy": fall back to the known snapshot.
             try:
@@ -1532,14 +1552,11 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 rows = []
             if not rows:
                 return await edit(target, BUSY_TXT, busy_kb(f"s4r:{sid}", "buy"))
-        svc_icon = _lf.app_html(svc_title, app_custom_emoji_id(svc_title))
         if not rows:
             rows_kb = []
             if query:
                 rows_kb.append([btn("🔎 Search Again", f"s4cq:{sid}", style="success")])
-            else:
-                # The full list may still be warming up — keep a retry path.
-                rows_kb.append([btn("🌍 All Countries", f"s4a:{sid}:0", style="success")])
+            rows_kb.append([btn("🔄 Refresh", f"s4r:{sid}", style="success")])
             rows_kb.append([btn("⬅️ Back", f"s4s:{sid}:0" if query else "buy", style="danger")])
             msg = "❌ No matching country in stock." if query else "📭 Out of stock right now."
             return await edit(
@@ -1547,25 +1564,25 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 f"<h2>{svc_icon}</h2><blockquote>{msg}</blockquote>",
                 InlineKeyboardMarkup(inline_keyboard=rows_kb),
             )
+        rows = sorted(rows, key=lambda r: (float(r.get("min_price") or 0.0), norm(r.get("name"))))
         pages = max(1, (len(rows) + COUNTRIES_PER_PAGE - 1) // COUNTRIES_PER_PAGE)
         page = max(0, min(page, pages - 1))
         chunk = rows[:COUNTRIES_PER_PAGE] if query else rows[page * COUNTRIES_PER_PAGE:(page + 1) * COUNTRIES_PER_PAGE]
         extra_note = f"{TELEGRAM_SERVICE_NOTE}" if norm(svc_title) == "telegram" else ""
         loading_note = (
-            "<blockquote>⏳ <b>Full country list is loading…</b><br>"
-            "Top regions are shown now — tap <b>All Countries</b> again in a few seconds for the complete list.</blockquote>"
+            "<blockquote>⏳ <b>Loading every country…</b><br>"
+            "Top regions are shown now — tap the page numbers in a few seconds for the full list.</blockquote>"
             if loading_all else ""
         )
         text = (
             f"<h2>{svc_icon}</h2>"
             "<blockquote>"
-            f"🌍 <b>In Stock:</b> <code>{len(rows)}</code> countries · Page <code>{page + 1}/{pages}</code><br>"
-            "⚡ Select a country to view live routes"
+            f"🌍 <b>Countries:</b> <code>{len(rows)}</code> · Page <code>{page + 1}/{pages}</code><br>"
+            "💵 <b>Cheapest first</b> · ⚡ tap a country for live routes"
             "</blockquote>"
             f"{loading_note}"
             f"{extra_note}"
         )
-        pfx = "s4a" if full else "s4s"
         kb = InlineKeyboardBuilder()
         for r in chunk:
             # Country flags are rendered as Telegram custom-emoji entities in text,
@@ -1578,17 +1595,9 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             ))
         kb.adjust(2)
         if not query and pages > 1:
-            nav = []
-            if page > 0:
-                nav.append(btn("◀️", f"{pfx}:{sid}:{page - 1}"))
-            nav.append(btn(f"{page + 1}/{pages}", "s4n"))
-            if page < pages - 1:
-                nav.append(btn("▶️", f"{pfx}:{sid}:{page + 1}"))
-            kb.row(*nav)
-        kb.row(btn("🔎 Search Country", f"s4cq:{sid}", style="success"), btn("🔄 Refresh", f"s4r:{sid}"))
-        if not full and not query:
-            kb.row(btn("🌍 All Countries", f"s4a:{sid}:0"))
-        kb.row(btn("📦 My Orders", "s4h:0"), btn("⬅️ Back", f"s4s:{sid}:0" if query else "buy", style="danger"))
+            country_pager(kb, sid, page, pages)
+        kb.row(btn("🔄 Refresh", f"s4r:{sid}"), btn("📦 My Orders", "s4h:0"))
+        kb.row(btn("⬅️ Back", f"s4s:{sid}:0" if query else "buy", style="danger"))
         await edit(target, text, kb.as_markup())
 
     @scb(F.data.startswith("s4s:"))

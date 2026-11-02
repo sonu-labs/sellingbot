@@ -10,6 +10,7 @@ Covers:
 """
 
 import asyncio
+import json
 import pathlib
 import re
 import sys
@@ -22,6 +23,7 @@ from aiogram.types import InlineKeyboardButton  # noqa: E402
 
 import rich_messages as rm  # noqa: E402
 import allapps  # noqa: E402
+import startup_report  # noqa: E402
 import server4  # noqa: E402
 import server3  # noqa: E402
 import tempora  # noqa: E402
@@ -99,13 +101,16 @@ class AllCountriesResilienceTests(unittest.TestCase):
         # at all came back.
         self.assertNotIn('raise ProviderUnavailable("Provider live rates are temporarily busy.", code="CONNECTION")\n\n        self._cache[cache_key]', src)
 
-    def test_all_countries_is_progressive(self):
+    def test_all_countries_is_progressive_and_always_complete(self):
         for name in ("allapps.py", "server4.py"):
             src = source(name)
             self.assertIn("loading_all", src)
-            # The old gate only made the direct (fast) opens progressive.
-            self.assertNotIn("if full and fast and not _cache_fresh(", src)
-            self.assertIn("Full country list is loading", src)
+            self.assertIn("cheapest first", src)
+            # The separate "All Countries" button is gone: every page lists all
+            # countries (20 per page) with numbered page buttons.
+            self.assertNotIn('btn("🌍 All Countries"', src)
+            self.assertIn("def country_pager(", src)
+
 
 
 class HistorySourceTests(unittest.TestCase):
@@ -166,6 +171,129 @@ class SpeedAndPingSourceTests(unittest.TestCase):
         self.assertIn("_DOC_CACHE", src)
 
 
+class CountryCatalogSpeedTests(unittest.IsolatedAsyncioTestCase):
+    """`countries()` must not chain several slow provider round-trips."""
+
+    async def test_country_catalog_fallback_is_parallel(self):
+        """A rejected operator must not stack 4 sequential round-trips."""
+        client = tempora.TemporaClient("test-api-key")
+        valid = {"22": "India", "12": "USA"}
+
+        async def fake_raw(action, *, lane="rates", **params):
+            if action == "getOperators":
+                return json.dumps({"operators": ["1", "2", "3"]})
+            if action == "getCountries":
+                if params.get("operator") in (None, "1"):
+                    # First operator and the bare call are rejected.
+                    return "BAD_OPERATOR" if params.get("operator") else "ERROR"
+                await asyncio.sleep(0.1)
+                return json.dumps(valid)
+            return "ERROR"
+
+        client._raw_request = fake_raw
+        started = asyncio.get_running_loop().time()
+        countries = await client.countries()
+        elapsed = asyncio.get_running_loop().time() - started
+        self.assertEqual(countries, valid)
+        # Parallel fallback: ~0.1 s instead of 0.2 s+ (one call per operator).
+        self.assertLess(elapsed, 0.25, f"country fallback took {elapsed:.2f}s")
+
+
+class RestartReportTests(unittest.IsolatedAsyncioTestCase):
+    """The admin gets a professional report card on every bot restart."""
+
+    def test_duration_formatting(self):
+        self.assertEqual(startup_report.format_duration(None), "—")
+        self.assertEqual(startup_report.format_duration(9), "9s")
+        self.assertEqual(startup_report.format_duration(125), "2m 5s")
+        self.assertEqual(startup_report.format_duration(7385), "2h 3m 5s")
+        self.assertEqual(startup_report.format_duration(2 * 86400 + 3600 * 4 + 60 * 12), "2d 4h 12m")
+
+    def test_seconds_between_handles_naive_and_aware(self):
+        from datetime import datetime, timezone, timedelta
+
+        aware = datetime(2026, 11, 2, 10, 0, tzinfo=timezone.utc)
+        naive = datetime(2026, 11, 2, 9, 0)
+        self.assertEqual(startup_report.seconds_between(aware, aware + timedelta(minutes=5)), 300)
+        self.assertEqual(startup_report.seconds_between(naive, aware), 3600)
+        self.assertIsNone(startup_report.seconds_between(None, aware))
+
+    def test_report_card_is_professional_and_complete(self):
+        from datetime import datetime, timezone
+
+        from test_allapps_and_server4 import FakeBot  # noqa: F401  (import parity)
+
+        text = startup_report.build_restart_report(
+            restart_time=datetime(2026, 11, 2, 12, 30, 5, tzinfo=timezone.utc),
+            boot_seconds=1.84,
+            uptime_seconds=2.5,
+            session=12,
+            previous_seconds=2 * 86400 + 4 * 3600 + 12 * 60,
+            pid=4242,
+            version="3.0",
+            commit="821f40d",
+            runtime="Python 3.11.9",
+            host="Render",
+            services=[
+                {"name": "Server 1", "detail": "Dashboard & Wallet", "online": True},
+                {"name": "Server 3", "detail": "All Apps OTP", "online": True},
+                {"name": "SMM Panel", "detail": "Social Boosting", "online": False},
+            ],
+            recipients=3,
+            bot_username="@TGAStoreAPIBot",
+        )
+        self.assertIn("Bot Restarted Successfully", text)
+        self.assertIn("02 Nov 2026 · 12:30:05 UTC", text)
+        self.assertIn("<code>1s</code>", text)                     # boot duration
+        self.assertIn("Session:</b> <code>#12</code>", text)
+        self.assertIn("<code>2d 4h 12m</code>", text)              # previous session
+        self.assertIn("<code>4242</code>", text)
+        self.assertIn("<code>v3.0</code>", text)
+        self.assertIn("<code>821f40d</code>", text)
+        self.assertIn("<code>Python 3.11.9</code>", text)
+        self.assertIn("<code>Render</code>", text)
+        self.assertIn("@TGAStoreAPIBot", text)
+        self.assertIn("Service Status", text)
+        self.assertIn("🟢 <b>Server 3</b> — All Apps OTP · <i>Online</i>", text)
+        self.assertIn("🔴 <b>SMM Panel</b> — Social Boosting · <i>Disabled</i>", text)
+        self.assertIn("Services online:</b> <code>2/3</code>", text)
+        self.assertIn("Recipients:</b> <code>3</code>", text)
+        self.assertIn("no action required", text)
+        # No leftover format placeholders / raw braces.
+        self.assertNotIn("{", text.replace("<code>", ""))
+
+    async def test_report_is_sent_once_per_chat_and_survives_failures(self):
+        from test_allapps_and_server4 import FakeBot
+
+        class PickyBot(FakeBot):
+            async def send_message(self, chat_id, text, reply_markup=None, parse_mode=None):
+                if chat_id == -100999:
+                    raise RuntimeError("chat not found")
+                return await super().send_message(chat_id, text, reply_markup, parse_mode)
+
+        bot = PickyBot()
+        delivered = await startup_report.send_restart_report(
+            bot, [1001, 1001, -100999, 1002], "<h2>Restarted</h2>"
+        )
+        self.assertEqual(delivered, 2)                              # duplicates collapsed
+        self.assertEqual([m["chat_id"] for m in bot.sent], [1001, 1002])
+        self.assertTrue(all(m["parse_mode"] == "HTML" for m in bot.sent))
+
+    def test_bot_main_announces_restart_before_polling(self):
+        src = source("bot.py")
+        self.assertIn("async def _announce_restart()", src)
+        self.assertIn("build_restart_report(", src)
+        self.assertIn("send_restart_report(", src)
+        self.assertIn("PROCESS_STARTED_AT", src)
+        self.assertIn("_record_boot(", src)
+        announce_at = src.index("await _announce_restart()")
+        poll_at = src.index("await dp.start_polling(")
+        self.assertLess(announce_at, poll_at)
+        # The report is best-effort: a failure must not stop start_polling.
+        section = src[announce_at - 200:poll_at]
+        self.assertIn("except Exception", section)
+
+
 class HistoryRuntimeTests(AllAppsAndServer4FlowTests):
     """Runs the real handlers through the in-memory harness."""
 
@@ -204,10 +332,102 @@ class HistoryRuntimeTests(AllAppsAndServer4FlowTests):
         self.assertIn("My Orders", call.message.text)
         self.assertIn("No orders yet", call.message.text)
 
-    async def test_all_countries_button_does_not_dead_end(self):
-        call = await _invoke_callback(self.dp, self.storage, self.bot, "s3a:tg:0")
-        self.assertIn("Select Country", call.message.text)
-        self.assertNotIn("Route Busy", call.message.text)
+    async def test_country_page_lists_all_countries_with_numbered_pages(self):
+        """No All-Countries button: every page shows the full list, 20 per page."""
+        # 45 countries, price rises with the id -> cheap-first == id order.
+        ctries = {str(i): f"Country {i:02d}" for i in range(1, 46)}
+        prices = {cid: {"edg": {"price": 0.05 * int(cid), "count": 10}} for cid in ctries}
+
+        async def fake_raw(action, *, lane="rates", **params):
+            if action == "getOperators":
+                return json.dumps({"operators": ["1"]})
+            if action == "getServices":
+                return json.dumps({"edg": "Telegram"})
+            if action == "getCountries":
+                return json.dumps(ctries)
+            if action == "getPricesV3":
+                if not params.get("country") and params.get("service") == "edg":
+                    return json.dumps(prices)                    # one bulk call = full list
+                cid = str(params.get("country") or "")
+                if cid in prices and params.get("service") == "edg":
+                    return json.dumps({cid: prices[cid]})
+                return "{}"
+            return "{}"
+
+        allapps.clear_s3_rate_cache()
+        allapps.client.clear_cache()
+        allapps.client._raw_request = fake_raw
+
+        def country_btns(call):
+            return [b for b in _buttons(call.message.reply_markup)
+                    if (b.callback_data or "").startswith("s3c:")]
+
+        first = await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:0")
+        self.assertNotIn("Route Busy", first.message.text)
+        self.assertIn("All Countries", first.message.text)          # heading, not a button
+        self.assertIn("Cheapest first", first.message.text)
+        cbs = [b.callback_data for b in _buttons(first.message.reply_markup)]
+        self.assertNotIn("s3a:tg:0", cbs)                           # old button removed
+        self.assertEqual(len(country_btns(first)), 20)              # 20 per page
+        # Cheapest first: page 0 starts with Country 01 (not a priority country).
+        self.assertIn("Country 01", country_btns(first)[0].text)
+        self.assertNotIn("Country 21", " ".join(b.text for b in country_btns(first)))
+        # Numbered page buttons: current page marked "• 1 •", other pages 2 and 3.
+        labels = [b.text for b in _buttons(first.message.reply_markup)]
+        self.assertIn("• 1 •", labels)
+        self.assertIn("2", labels)
+        self.assertIn("3", labels)
+        self.assertIn("s3s:tg:1", cbs)
+        self.assertIn("s3s:tg:2", cbs)
+
+        second = await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:1", message=first.message)
+        self.assertEqual(len(country_btns(second)), 20)
+        self.assertIn("Country 21", country_btns(second)[0].text)
+        self.assertIn("• 2 •", [b.text for b in _buttons(second.message.reply_markup)])
+
+        third = await _invoke_callback(self.dp, self.storage, self.bot, "s3s:tg:2", message=second.message)
+        self.assertEqual(len(country_btns(third)), 5)               # 45 - 40 remaining
+        await asyncio.sleep(0.05)
+
+    async def test_server4_country_page_uses_numbered_pager_and_cheap_sort(self):
+        ctries = {str(i): f"Country {i:02d}" for i in range(1, 46)}
+        prices = {cid: {"edg": {"price": 0.05 * int(cid), "count": 10}} for cid in ctries}
+
+        async def fake_raw(action, *, lane="rates", **params):
+            if action == "getOperators":
+                return json.dumps({"operators": ["1"]})
+            if action == "getServices":
+                return json.dumps({"edg": "Telegram"})
+            if action == "getCountries":
+                return json.dumps(ctries)
+            if action == "getPricesV3":
+                if not params.get("country") and params.get("service") == "edg":
+                    return json.dumps(prices)
+                cid = str(params.get("country") or "")
+                if cid in prices and params.get("service") == "edg":
+                    return json.dumps({cid: prices[cid]})
+                return "{}"
+            return "{}"
+
+        server4.clear_s4_rate_cache()
+        server4.client.clear_cache()
+        server4.client._raw_request = fake_raw
+
+        first = await _invoke_callback(self.dp, self.storage, self.bot, "s4s:tg:0")
+        self.assertNotIn("Route Busy", first.message.text)
+        self.assertIn("Cheapest first", first.message.text)
+        cbs = [b.callback_data for b in _buttons(first.message.reply_markup)]
+        self.assertNotIn("s4a:tg:0", cbs)                           # old button removed
+        btns = [b for b in _buttons(first.message.reply_markup)
+                if (b.callback_data or "").startswith("s4c:")]
+        self.assertEqual(len(btns), 20)
+        self.assertIn("Country 01", btns[0].text)                   # cheapest first
+        self.assertIn("s4n", cbs)                                   # current-page marker
+        self.assertIn("s4s:tg:2", cbs)
+
+        last = await _invoke_callback(self.dp, self.storage, self.bot, "s4s:tg:2", message=first.message)
+        self.assertEqual(len([b for b in _buttons(last.message.reply_markup)
+                              if (b.callback_data or "").startswith("s4c:")]), 5)
         await asyncio.sleep(0.05)
 
     async def test_active_session_history_entry(self):
