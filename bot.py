@@ -92,6 +92,8 @@ from rich_messages import (
     safe_edit_or_send,
     plain_country_label,
 )
+import country_flags
+
 from branding import (
     bot_deep_link,
     get_bot_username,
@@ -1807,7 +1809,7 @@ async def callback_buy_server2(cq: CallbackQuery):
     disc = get_user_discount(cq.from_user.id)
     for c in page_items:
         inr_price = apply_user_discount(c['price'] * USD_TO_INR, cq.from_user.id)
-        btn_text = f"{plain_country_label(c['name'])} (₹{inr_price:.2f})"
+        btn_text = f"{country_flags.label(c['name'])} (₹{inr_price:.2f})"
         kb.button(text=btn_text, callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
     kb.adjust(2)
     
@@ -1891,7 +1893,7 @@ async def srv2_do_search(msg: Message, state: FSMContext):
     kb = InlineKeyboardBuilder()
     for c in results[:20]:
         inr_price = apply_user_discount(c['price'] * USD_TO_INR, msg.from_user.id)
-        kb.button(text=f"{plain_country_label(c['name'])} (₹{inr_price:.2f})", callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
+        kb.button(text=f"{country_flags.label(c['name'])} (₹{inr_price:.2f})", callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
     kb.adjust(2)
     
     # Large buttons for search results navigation
@@ -1927,8 +1929,8 @@ async def srv2_country_info(cq: CallbackQuery):
 
     disc_line = f"<br>🏷️ <b>VIP Discount:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
     text = (
-        f"<h2>{tg_icon()} {c_data['name']} — Server 2</h2>"
-        f"<blockquote>🌐 <b>Country:</b> {c_data['name']}<br>"
+        f"<h2>{tg_icon()} {country_flags.label(c_data['name'])} — Server 2</h2>"
+        f"<blockquote>🌐 <b>Country:</b> {country_flags.label(c_data['name'])}<br>"
         f"🏷️ <b>Price:</b> <code>₹{inr_price:.2f}</code>{disc_line}<br>"
         f"📦 <b>Available Stock:</b> <code>{c_data['qty']} pcs</code><br>"
         f"⚡ <b>Delivery:</b> Instant Number + OTP + 2FA</blockquote>"
@@ -2462,7 +2464,7 @@ async def send_country_menu(cq: CallbackQuery, page: int = 0):
     kb = InlineKeyboardBuilder()
     for c in paginated:
         c_price = apply_user_discount(c.get('price', 0), user)
-        kb.button(text=f"{html.escape(plain_country_label(c['name']))} (₹{c_price:g})", callback_data=f"country:{c['name']}")
+        kb.button(text=f"{html.escape(country_flags.label(c['name']))} (₹{c_price:g})", callback_data=f"country:{c['name']}")
     kb.adjust(2)
 
     # Navigation buttons
@@ -2516,8 +2518,8 @@ async def callback_country(cq: CallbackQuery):
     disc = get_user_discount(cq.from_user.id)
     disc_line = f"<br>🏷️ <b>VIP Discount:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
     text = (
-        f"<h2>{tg_icon()} {html.escape(country['name'])} — Server 1</h2>"
-        f"<blockquote>🌍 <b>Country:</b> {html.escape(country['name'])}<br>"
+        f"<h2>{tg_icon()} {html.escape(country_flags.label(country['name']))} — Server 1</h2>"
+        f"<blockquote>🌍 <b>Country:</b> {html.escape(country_flags.label(country['name']))}<br>"
         f"🏷️ <b>Price:</b> <code>₹{c_price:g}</code>{disc_line}<br>"
         f"📦 <b>Available Stock:</b> <code>{country['stock']} pcs</code><br>"
         f"🖥️ <b>Server:</b> Server 1 (Aged Accounts)</blockquote>"
@@ -2581,7 +2583,7 @@ async def callback_buy_start(cq: CallbackQuery, state: FSMContext):
     # 4. Show Terms & Confirmation (Balance & Stock are OK)
     terms_text = (
         "<h2>⚠️ Purchase Terms — Server 1</h2>"
-        f"<blockquote>🌍 <b>Country:</b> {html.escape(country_name)}<br>"
+        f"<blockquote>🌍 <b>Country:</b> {html.escape(country_flags.label(country_name))}<br>"
         f"🏷️ <b>Price:</b> <code>₹{country_price:.2f}</code></blockquote>"
         "<blockquote>📋 <b>Service Policy</b><br>"
         "• 🚫 <b>No Refunds:</b> All completed sales are final.<br>"
@@ -2690,7 +2692,7 @@ async def callback_process_purchase(cq: CallbackQuery, state: FSMContext):
     success_msg = (
         f"<h2>✅ Account Purchased — Server 1</h2>"
         f"<blockquote>{tg_icon()} <b>Service:</b> Telegram (Server 1)<br>"
-        f"🌍 <b>Country:</b> {html.escape(country_name)}<br>"
+        f"🌍 <b>Country:</b> {html.escape(country_flags.label(country_name))}<br>"
         f"📞 <b>Number:</b> <code>+{number_doc['number']}</code><br>"
         f"🏷️ <b>Price Paid:</b> <code>₹{price}</code><br>"
         f"💰 <b>Remaining Balance:</b> <code>₹{new_balance:.2f}</code></blockquote>"

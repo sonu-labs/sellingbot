@@ -49,10 +49,29 @@ class RateTests(unittest.TestCase):
 
 class PremiumEmojiTests(unittest.TestCase):
     def test_unmapped_emoji_becomes_premium_fallback(self):
-        out = rm.to_rich_html("test 🎲 flag 🇷🇺 ok ✅")
+        out = rm.to_rich_html("test 🎲 ok ✅")
         stripped = re.sub(r"<tg-emoji[^>]*>.*?</tg-emoji>", "", out)
         self.assertIsNone(EMOJI_CLUSTER.search(stripped))
         self.assertIn("<tg-emoji", out)
+
+    def test_country_flags_stay_plain_unicode(self):
+        """Flags are *restricted* custom emoji: a <tg-emoji> or icon flag never
+        renders for a bot, so the plain Unicode flag must survive untouched."""
+        import country_flags
+
+        out = rm.to_rich_html("🌍 Country: 🇷🇺 Russia")
+        self.assertIn("🇷🇺", out)
+        self.assertNotIn("tg-emoji emoji-id=\"5447419223242449630\"", out)
+        # the world emoji still gets its Premium id (it is not restricted)
+        self.assertIn("<tg-emoji", out)
+        self.assertEqual(country_flags.flag("Russia"), "🇷🇺")
+        self.assertEqual(country_flags.label("India"), "🇮🇳 India")
+        self.assertEqual(country_flags.flag("Nowhere-Land"), "")
+
+        # country names with accents / provider spellings resolve too
+        self.assertEqual(country_flags.flag("Côte d'Ivoire"), "🇨🇮")
+        self.assertEqual(country_flags.flag("USA"), "🇺🇸")
+        self.assertEqual(country_flags.flag("UK"), "🇬🇧")
 
     def test_every_source_emoji_is_premium_mappable_or_fallback_safe(self):
         for path in PY_FILES:
@@ -68,10 +87,18 @@ class PremiumEmojiTests(unittest.TestCase):
     def test_button_label_has_no_normal_emoji(self):
         from aiogram.types import InlineKeyboardButton
 
-        for label in ("👨‍💻 Support", "🎲 Random", "🇷🇺 Russia", "S1: 🟢 ON", "💳 Recharge"):
+        for label in ("👨‍💻 Support", "🎲 Random", "S1: 🟢 ON", "💳 Recharge"):
             btn = rm.premium_button(InlineKeyboardButton(text=label, callback_data="x"))
             self.assertIsNone(EMOJI_CLUSTER.search(btn.text), label)
             self.assertTrue(btn.icon_custom_emoji_id, label)
+
+        # A flag is restricted custom emoji: it must stay visible in the label
+        # (an icon flag would render as nothing at all).
+        flag_btn = rm.premium_button(
+            InlineKeyboardButton(text="🇷🇺 Russia", callback_data="x")
+        )
+        self.assertIn("🇷🇺 Russia", flag_btn.text)
+        self.assertIsNone(flag_btn.icon_custom_emoji_id)
 
     def test_country_list_buttons_have_no_premium_emoji(self):
         # Owner request: country lists are plain (no premium icon per country
