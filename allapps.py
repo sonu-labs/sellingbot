@@ -1557,7 +1557,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
     async def direct_telegram(msg: Message):
         await open_service_direct(msg, "Telegram")
 
-    @dp.message(Command("allapp"))
+    @dp.message(Command("allapp", "allapps", "otp"))
     async def direct_all_apps(msg: Message):
         if is_maintenance_active():
             return await msg.answer(premiumize_text("⚠️ Server 3 is under maintenance. Please try again later!"), parse_mode="HTML")

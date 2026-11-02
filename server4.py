@@ -60,6 +60,7 @@ def _brand_log_footer(bot_uname: str = "") -> str:
         return f"<b>• @{escape(bot_uname or BOT_USERNAME)} || @{escape(UPDATES_CHANNEL)}</b>"
 import provider
 import i18n as _i18n
+from command_screens import NOOP_STATE, OPENING_SERVICE, open_screen
 from rich_messages import (
     EMOJI_IDS as _RM_EMOJI_IDS,
     RESTRICTED_FLAG_EMOJI_IDS,
@@ -1489,7 +1490,12 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                     pass
         spawn(_load_direct_service())
 
+    # /s4 — Server 4 (root screen). /s4tg keeps the old "straight to Telegram".
     @dp.message(Command("s4"))
+    async def cmd_server4_root(msg: Message):
+        await open_screen(msg, s4_open, extra=(NOOP_STATE,), placeholder=OPENING_SERVICE)
+
+    @dp.message(Command("s4tg"))
     async def direct_server4_telegram(msg: Message):
         await open_service_direct(msg, "Telegram")
 

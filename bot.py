@@ -100,6 +100,7 @@ from branding import (
 )
 from i18n import LANGUAGES, CURRENCIES, tr, format_balance, language_name
 from perf_cache import cached_db
+from command_screens import open_screen, OPENING_SERVICE
 
 # ================= MongoDB Setup =================
 # PyMongo is synchronous: every read blocks the whole event loop (and every
@@ -1637,6 +1638,64 @@ async def callback_route_server1(cq: CallbackQuery):
 @dp.callback_query(F.data == "server_maintenance")
 async def server_maintenance_alert(cq: CallbackQuery):
     await cq.answer("⚠️ This server is currently under maintenance or temporarily disabled by admin.", show_alert=True)
+
+
+# ================= USER COMMAND SHORTCUTS =================
+# Every user screen is a callback handler, so these commands open the very same
+# screen through command_screens.open_screen (placeholder message + the real
+# callback handler). No duplicated render logic, nothing to keep in sync.
+def _maintenance_block(msg: Message) -> bool:
+    """True when maintenance mode is on (the command must stop here)."""
+    return bool(bot_features().get("maintenance_enabled", False))
+
+
+async def _notify_maintenance(msg: Message) -> None:
+    await msg.answer(
+        f"<h2>🛠️ {tg_icon()} Scheduled Maintenance Mode</h2>"
+        "<blockquote>🚧 <b>System Upgrade in Progress</b><br>"
+        "TGA Store | API is currently undergoing scheduled maintenance and upgrades to serve you better.<br><br>"
+        "💎 Your wallet balance and active orders remain <b>100% safe</b>.</blockquote>"
+        "<p>📢 <i>Please check our official updates channel or try again shortly!</i></p>",
+        parse_mode="HTML",
+    )
+
+
+@dp.message(Command("menu", "main"))
+async def cmd_main_menu(msg: Message):
+    """Open the main dashboard (same screen as the 🏠 Back button)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await show_main(msg, msg.from_user.id, msg.from_user.full_name)
+
+
+@dp.message(Command("s1", "server1"))
+async def cmd_server_1(msg: Message):
+    """Server 1 — aged Telegram accounts (country list)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await open_screen(msg, send_country_menu)
+
+
+@dp.message(Command("s2", "server2"))
+async def cmd_server_2(msg: Message):
+    """Server 2 — high quality Telegram numbers (live provider grid)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await open_screen(msg, callback_buy_server2, data="buy_server2:0", placeholder=OPENING_SERVICE)
+
+
+@dp.message(Command("profile", "account", "me"))
+async def cmd_account(msg: Message):
+    """Account / profile card."""
+    await open_screen(msg, callback_stats)
+
+
+@dp.message(Command("store", "shop"))
+async def cmd_store(msg: Message):
+    """Digital store (source codes, OTP panels)."""
+    if _maintenance_block(msg):
+        return await _notify_maintenance(msg)
+    await open_screen(msg, user_store_menu)
 
 # ================= SERVER 1 ROUTING =================
 @dp.callback_query(lambda c: c.data == "buy_server1_manual")
@@ -7575,16 +7634,38 @@ async def main():
     BOT_STARTED_AT = datetime.now(timezone.utc)
     health_runner = await _start_health_server()
     print("TGA Store | API started.")
+    # User-facing command menu: one shortcut per screen.
     await bot.set_my_commands([
-        BotCommand(command="start", description="Open TGA Store | API"),
-        BotCommand(command="balance", description="View wallet balance"),
-        BotCommand(command="ping", description="Check bot speed & status"),
+        BotCommand(command="menu", description="🏠 Main menu"),
+        BotCommand(command="s1", description="S1 · Aged Telegram accounts"),
+        BotCommand(command="s2", description="S2 · High quality numbers"),
+        BotCommand(command="s3", description="S3 · Telegram market"),
+        BotCommand(command="s4", description="S4 · New numbers"),
+        BotCommand(command="allapp", description="📲 Buy OTPs (All Apps)"),
+        BotCommand(command="ws", description="💬 WhatsApp accounts"),
+        BotCommand(command="smm", description="🚀 Social boost (SMM)"),
+        BotCommand(command="store", description="🏪 Digital store"),
+        BotCommand(command="profile", description="👤 Account / profile"),
+        BotCommand(command="recharge", description="💳 Add balance"),
+        BotCommand(command="balance", description="💰 Wallet balance"),
+        BotCommand(command="ping", description="📡 Bot speed & status"),
     ])
     for admin_id in ADMIN_IDS:
         try:
             await bot.set_my_commands([
                 BotCommand(command="admin", description="Open admin control center"),
                 BotCommand(command="start", description="Open user menu"),
+                BotCommand(command="menu", description="Main menu"),
+                BotCommand(command="s1", description="Server 1 (user view)"),
+                BotCommand(command="s2", description="Server 2 (user view)"),
+                BotCommand(command="s3", description="Server 3 (user view)"),
+                BotCommand(command="s4", description="Server 4 (user view)"),
+                BotCommand(command="allapp", description="All-Apps OTP (user view)"),
+                BotCommand(command="ws", description="WhatsApp accounts (user view)"),
+                BotCommand(command="smm", description="SMM center (user view)"),
+                BotCommand(command="store", description="Digital store (user view)"),
+                BotCommand(command="profile", description="Account / profile"),
+                BotCommand(command="recharge", description="Add balance"),
                 BotCommand(command="balance", description="View wallet balance"),
                 BotCommand(command="manageserver", description="Manage API servers"),
                 BotCommand(command="server3", description="Manage All-Apps OTP panel"),

@@ -21,6 +21,7 @@ from bson import ObjectId
 from pymongo import ReturnDocument
 
 from smm_panel import normalize_currency, render_description_block
+from command_screens import NOOP_STATE, OPENING_SERVICE, open_screen
 
 logger = logging.getLogger("smm")
 
@@ -869,6 +870,11 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
     # ============================================================
     # USER
     # ============================================================
+
+    @dp.message(Command("smm"))
+    async def cmd_smm(msg: Message):
+        """Social Boost Center (same screen as the 🚀 SMM button)."""
+        await open_screen(msg, smm_open, extra=(NOOP_STATE,), placeholder=OPENING_SERVICE)
 
     @dp.callback_query(F.data == "smm_open")
     async def smm_open(cq: CallbackQuery, state: FSMContext):
