@@ -10,6 +10,11 @@ from html import escape
 import re
 
 from aiogram import Bot, Dispatcher, F
+
+try:
+    from bson import ObjectId
+except Exception:  # pragma: no cover - bson always ships with pymongo
+    ObjectId = None
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
@@ -279,8 +284,20 @@ APP_CUSTOM_EMOJI_IDS = {
     "instagram": "5348533850429470257",
     "chatgpt / openai": "5796185041717433060",
     "twitter / x": "4997271698177787448",
-    "facebook": "5393310276059678201",
     "tiktok": "5397672154651181662",
+    "facebook": "5933728045067145810",
+    "amazon": "5877216935560613534",
+    "discord": "5935845927800551672",
+    "netflix": "5877576553172308576",
+    "snapchat": "5359441366554255082",
+    "microsoft": "5812213339975060848",
+    "apple": "4988036964440606257",
+    "uber": "5298715455316303708",
+    "paypal": "5352652333224310553",
+    "spotify": "5868508172108435919",
+    "steam": "5373144051690258848",
+    "reddit": "5330321861949539755",
+    "tinder": "5174973624997642929",
 }
 OTHER_APP_CUSTOM_EMOJI_ID = "5409119256107297715"
 
@@ -620,8 +637,9 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             a["stock"] += r["count"]
 
         def order(a):
-            n = norm(a["name"]).replace(" virtual", "")
-            return (PRIORITY_COUNTRIES.index(n) if n in PRIORITY_COUNTRIES else 999, n)
+            # Cheapest country first, most expensive last (owner request);
+            # the name is only a tie-breaker so the list stays stable.
+            return (float(a["min_price"]), norm(a["name"]).replace(" virtual", ""))
         return sorted(agg.values(), key=order)
 
     async def country_rows(sid, full=False):
@@ -1061,6 +1079,232 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
         # Delegate to country list (full scan, fast display)
         await render_countries(target, sid, 0, full=True, fast=True)
 
+    # ---------- my orders / history ----------
+    def order_status_label(order, active=False):
+        if active:
+            return "🟢 Active session"
+        status = str(order.get("status") or "").lower()
+        return {
+            "purchased": "✅ Delivered",
+            "completed": "✅ Delivered",
+            "waiting": "⏳ Waiting OTP",
+            "active": "🟢 Active session",
+            "cancelled": "♻️ Refunded",
+            "refunded": "♻️ Refunded",
+        }.get(status, status.capitalize() or "—")
+
+    def order_id_candidates(oid):
+        """Order ids are ObjectIds in production and ints/strings in tests/exports."""
+        candidates = []
+        if ObjectId is not None:
+            try:
+                candidates.append(ObjectId(str(oid)))
+            except Exception:
+                pass
+        raw = str(oid)
+        candidates.append(raw)
+        if raw.lstrip("-").isdigit():
+            candidates.append(int(raw))
+        return candidates
+
+    async def _load_order(oid, uid):
+        for candidate in order_id_candidates(oid):
+            try:
+                doc = await dbq(orders_col.find_one, {"_id": candidate})
+            except Exception:
+                continue
+            if doc and str(doc.get("user_id")) == str(uid):
+                return doc
+        return None
+
+    def order_detail_kb(order, active_task=None):
+        rows = []
+        otp = str(order.get("otp") or "").strip()
+        if otp:
+            rows.append([btn("📋 Copy OTP", copy_text=CopyTextButton(text=otp[:256]))])
+        if order.get("activation_id") and str(order.get("status") or "").lower() not in ("cancelled", "refunded"):
+            rows.append([btn("📩 Get OTP Again", f"s4hr:{order.get('_id')}", style="success")])
+        number = str(order.get("number") or "").strip()
+        if number:
+            rows.append([btn("📋 Copy Number", copy_text=CopyTextButton(text=f"+{number.lstrip('+')}"))])
+        if active_task:
+            rows.append([btn("🛑 Cancel & Refund", f"s4x:{active_task.get('activation_id')}", style="danger")])
+        rows.append([btn("◀️ My Orders", "s4h:0")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
+    async def render_history(call: CallbackQuery, page=0):
+        uid = call.from_user.id
+        per_page = 8
+        def _query():
+            q = {"user_id": uid, "$or": [{"server": "Server 4"}, {"server": 4}]}
+            try:
+                return list(orders_col.find(q).sort("created_at", -1)
+                            .skip(page * per_page).limit(per_page + 1))
+            except (AttributeError, TypeError):
+                docs = list(orders_col.find(q))
+                docs.sort(key=lambda d: str(d.get("created_at") or d.get("date") or ""), reverse=True)
+                return docs[page * per_page: page * per_page + per_page + 1]
+
+        try:
+            orders = await dbq(_query)
+        except Exception as e:
+            print(f"[server4] history read failed: {e!r}")
+            orders = []
+        active = []
+        if page == 0:
+            try:
+                active = await dbq(lambda: list(tasks_col.find({"user_id": uid, "status": "active"})))
+            except Exception:
+                active = []
+        has_next = len(orders) > per_page
+        if not orders and not active:
+            return await edit(
+                call,
+                "<h2>📦 My Orders — Server 4</h2>"
+                "<blockquote>No orders yet.<br>Buy a Telegram OTP and it will appear here with its "
+                "number, live OTP and refund status.</blockquote>",
+                InlineKeyboardMarkup(inline_keyboard=[[btn("📲 Buy OTP", "s4_user_root", style="success")]]),
+            )
+        rows = []
+        for t in active[:3]:
+            rows.append([btn(f"🟢 {str(t.get('service') or 'Session')[:16]} · {t.get('phone', '')} · waiting OTP",
+                             f"s4t:{t.get('activation_id')}", style="success")])
+        for o in orders[:per_page]:
+            if o.get("_id") is None:
+                continue
+            number = str(o.get("number") or "")
+            label = f"{str(o.get('service') or o.get('country') or 'Order')[:14]} · {number or '—'}"
+            rows.append([btn(f"{label} · {order_status_label(o)[:16]}", f"s4hd:{o.get('_id')}")])
+        nav = []
+        if page > 0:
+            nav.append(btn("◀️ Prev", f"s4h:{page - 1}"))
+        if has_next:
+            nav.append(btn("Next ▶️", f"s4h:{page + 1}"))
+        if nav:
+            rows.append(nav)
+        rows.append([btn("📲 Buy OTP", "s4_user_root", style="success"), btn("⬅️ Back", "buy", style="danger")])
+        text = (
+            "<h2>📦 My Orders — Server 4</h2>"
+            "<blockquote>"
+            f"🟢 <b>Active sessions:</b> <code>{len(active)}</code> · 📄 <b>Page:</b> <code>{page + 1}</code><br>"
+            "Tap an order to see its number, receive the OTP again while the provider session is open, "
+            "or check the refund status."
+            "</blockquote>"
+        )
+        await edit(call, text, InlineKeyboardMarkup(inline_keyboard=rows))
+
+    async def render_order_detail(call: CallbackQuery, oid):
+        order = await _load_order(oid, call.from_user.id)
+        if not order:
+            return await call.answer("Order not found.", show_alert=True)
+        active_task = None
+        if order.get("activation_id"):
+            try:
+                active_task = await dbq(tasks_col.find_one,
+                                        {"activation_id": order["activation_id"], "status": "active"})
+            except Exception:
+                active_task = None
+        otp = str(order.get("otp") or "").strip()
+        number = str(order.get("number") or "").strip()
+        created = order.get("date") or order.get("created_at")
+        date_txt = created.strftime("%d %b %Y, %H:%M UTC") if hasattr(created, "strftime") else "—"
+        price = float(order.get("price") or 0.0)
+        text = (
+            "<h2>📦 Order Details — Server 4</h2>"
+            "<blockquote>"
+            f"📲 <b>App:</b> {escape(str(order.get('service') or '—'))}<br>"
+            f"🌍 <b>Country:</b> {escape(str(order.get('country') or '—'))}<br>"
+            f"📞 <b>Number:</b> <code>+{number.lstrip('+') if number else '—'}</code><br>"
+            f"💵 <b>Price:</b> <code>{_fmt(price)}</code><br>"
+            f"📌 <b>Status:</b> {order_status_label(order, bool(active_task))}<br>"
+            f"🕒 <b>Date:</b> {date_txt}"
+            "</blockquote>"
+        )
+        if otp:
+            text += f"<blockquote>🔑 <b>OTP Code:</b> <code>{escape(otp)}</code></blockquote>"
+        elif active_task:
+            text += ("<blockquote>⏳ <b>Live session is open</b> — tap <b>Get OTP Again</b> for the "
+                     "latest code from the provider.</blockquote>")
+        else:
+            text += ("<blockquote>ℹ️ No OTP stored for this order. If the provider session is still "
+                     "open, <b>Get OTP Again</b> will fetch it.</blockquote>")
+        await edit(call, text, order_detail_kb(order, active_task))
+
+    @scb(F.data.startswith("s4h:"))
+    async def history_cb(call: CallbackQuery):
+        raw_page = call.data.split(":", 1)[1] if ":" in call.data else "0"
+        try:
+            page = max(0, int(raw_page))
+        except (TypeError, ValueError):
+            page = 0
+        await call.answer()
+        await render_history(call, page)
+
+    @scb(F.data.startswith("s4hd:"))
+    async def history_detail_cb(call: CallbackQuery):
+        await call.answer()
+        await render_order_detail(call, call.data.split(":", 1)[1])
+
+    @scb(F.data.startswith("s4t:"))
+    async def active_session_cb(call: CallbackQuery):
+        act = call.data.split(":", 1)[1]
+        task = await dbq(tasks_col.find_one, {"activation_id": act, "status": "active"})
+        if not task or task.get("user_id") != call.from_user.id:
+            return await call.answer("This session already finished — open My Orders instead.", show_alert=True)
+        await call.answer()
+        task = {**task, "chat_id": call.message.chat.id, "msg_id": call.message.message_id}
+        await dbq(tasks_col.update_one, {"activation_id": act, "status": "active"},
+                  {"$set": {"chat_id": task["chat_id"], "msg_id": task["msg_id"]}})
+        text, kb = wait_view(task, max(0, time.time() - float(task.get("timestamp") or time.time())))
+        await edit(call, text, kb)
+
+    @scb(F.data.startswith("s4hr:"))
+    async def history_receive_otp(call: CallbackQuery):
+        """Fetch the OTP again from the number's provider session."""
+        order = await _load_order(call.data.split(":", 1)[1], call.from_user.id)
+        if not order:
+            return await call.answer("Order not found.", show_alert=True)
+        act = str(order.get("activation_id") or "").strip()
+        if not act:
+            return await call.answer("This order has no provider session to re-check.", show_alert=True)
+        await call.answer("📩 Checking provider…")
+        try:
+            state, val = await client.get_status(act)
+        except Exception as e:
+            print(f"[server4] history otp error: {e!r}")
+            return await call.answer("⚠️ Provider is busy right now. Please retry in a moment.", show_alert=True)
+        if state == "otp" and val:
+            await dbq(orders_col.update_one, {"_id": order["_id"]}, {"$set": {"otp": str(val), "status": "purchased"}})
+            try:  # best effort: the order row above is the source of truth
+                await dbq(tasks_col.update_many, {"activation_id": act, "status": "active"},
+                          {"$set": {"status": "completed", "otp": str(val)}})
+            except Exception:
+                pass
+            order = await _load_order(order["_id"], call.from_user.id) or order
+            try:
+                await bot.send_message(
+                    call.from_user.id,
+                    premiumize_text(
+                        "<h2>✅ OTP Received</h2>"
+                        "<blockquote>"
+                        f"📞 <b>Number:</b> <code>+{str(order.get('number') or '').lstrip('+')}</code><br>"
+                        f"🔑 <b>OTP Code:</b> <code>{escape(str(val))}</code>"
+                        "</blockquote>"
+                    ),
+                    parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [btn("📋 Copy OTP", copy_text=CopyTextButton(text=str(val)[:256]))],
+                    ]),
+                )
+            except Exception:
+                pass
+            return await render_order_detail(call, str(order["_id"]))
+        if state == "cancelled":
+            await dbq(orders_col.update_one, {"_id": order["_id"]}, {"$set": {"status": "cancelled"}})
+            return await call.answer("❌ The provider closed this session without an OTP.", show_alert=True)
+        return await call.answer("⏳ No OTP yet — the provider session is still open. Try again shortly.",
+                                 show_alert=True)
+
     async def open_service_direct(msg: Message, wanted: str):
         if is_maintenance_active():
             return await msg.answer(premiumize_text("⚠️ Server 4 is under maintenance. Please try again later!"), parse_mode="HTML")
@@ -1260,33 +1504,59 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
         except Exception as e:
             print(f"[server4] full warm {sid} skipped: {e!r}")
 
-    async def render_countries(target, sid, page=0, query=None, full=False, fast=False):
+    def country_pager(kb, sid, page, pages):
+        """Numbered page buttons (1, 2, • 3 •, 4 …) like the Server 2 grid."""
+        nav = []
+        for idx in range(pages):
+            if idx == page:
+                nav.append(btn(f"• {idx + 1} •", "s4n"))
+            else:
+                nav.append(btn(str(idx + 1), f"s4s:{sid}:{idx}"))
+        for i in range(0, len(nav), 8):
+            kb.row(*nav[i:i + 8])
+
+    async def render_countries(target, sid, page=0, query=None, full=True, fast=False):
+        """Every country in one list: 20 per page, cheapest first, numbered pages.
+
+        No separate "All Countries" button and no country search: the complete
+        provider snapshot is paged, with the top regions shown instantly while a
+        cold snapshot finishes warming in the background.
+        """
         cat = await client.services()
         svc = cat.get(sid)
         if not svc:
             return await render_root(target)
         svc_title = entry_name(svc, sid)
         title = escape(svc_title)
-        # fast=True (WhatsApp / direct opens): never make the user wait for the ~200-country scan.
-        # Show the priority countries instantly and warm the full list in the background.
-        if full and fast and not _cache_fresh(_s4_offer_cache.get((sid, True)), RATE_CACHE_TTL) \
-                and not client.has_cached(f"offers:{sid}:1"):
+        svc_icon = _lf.app_html(svc_title, app_custom_emoji_id(svc_title))
+
+        snapshot_ready = _cache_fresh(_s4_offer_cache.get((sid, True)), RATE_CACHE_TTL) \
+            or client.has_cached(f"offers:{sid}:1", max_age=RATE_CACHE_TTL)
+        loading_all = not snapshot_ready
+        if loading_all:
             spawn(_warm_full(sid))
-            full = False
         try:
             if query:
                 rows = await asyncio.wait_for(country_rows_query(sid, query), 20)
             else:
-                if not client.has_cached(f"offers:{sid}:{int(full)}"):
+                if not client.has_cached(f"offers:{sid}:{1 if snapshot_ready else 0}"):
                     await edit(target, f"<h2>⏳ {title}</h2><blockquote>Loading live countries &amp; rates…</blockquote>")
-                rows = await asyncio.wait_for(country_rows(sid, full=full), 25)
+                rows = await asyncio.wait_for(
+                    country_rows(sid, full=snapshot_ready), 25 if snapshot_ready else 14
+                )
         except (ProviderUnavailable, asyncio.TimeoutError):
-            return await edit(target, BUSY_TXT, busy_kb(f"s4r:{sid}", "buy"))
-        svc_icon = _lf.app_html(svc_title, app_custom_emoji_id(svc_title))
+            # Never dead-end on "Route Busy": fall back to the known snapshot.
+            try:
+                rows = await asyncio.wait_for(country_rows(sid, full=False), 12)
+            except Exception:
+                rows = []
+            if not rows:
+                return await edit(target, BUSY_TXT, busy_kb(f"s4r:{sid}", "buy"))
         if not rows:
             rows_kb = []
             if query:
                 rows_kb.append([btn("🔎 Search Again", f"s4cq:{sid}", style="success")])
+            rows_kb.append([btn("🔄 Refresh", f"s4r:{sid}", style="success")])
             rows_kb.append([btn("⬅️ Back", f"s4s:{sid}:0" if query else "buy", style="danger")])
             msg = "❌ No matching country in stock." if query else "📭 Out of stock right now."
             return await edit(
@@ -1294,19 +1564,25 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 f"<h2>{svc_icon}</h2><blockquote>{msg}</blockquote>",
                 InlineKeyboardMarkup(inline_keyboard=rows_kb),
             )
+        rows = sorted(rows, key=lambda r: (float(r.get("min_price") or 0.0), norm(r.get("name"))))
         pages = max(1, (len(rows) + COUNTRIES_PER_PAGE - 1) // COUNTRIES_PER_PAGE)
         page = max(0, min(page, pages - 1))
         chunk = rows[:COUNTRIES_PER_PAGE] if query else rows[page * COUNTRIES_PER_PAGE:(page + 1) * COUNTRIES_PER_PAGE]
         extra_note = f"{TELEGRAM_SERVICE_NOTE}" if norm(svc_title) == "telegram" else ""
+        loading_note = (
+            "<blockquote>⏳ <b>Loading every country…</b><br>"
+            "Top regions are shown now — tap the page numbers in a few seconds for the full list.</blockquote>"
+            if loading_all else ""
+        )
         text = (
             f"<h2>{svc_icon}</h2>"
             "<blockquote>"
-            f"🌍 <b>In Stock:</b> <code>{len(rows)}</code> countries · Page <code>{page + 1}/{pages}</code><br>"
-            "⚡ Select a country to view live routes"
+            f"🌍 <b>Countries:</b> <code>{len(rows)}</code> · Page <code>{page + 1}/{pages}</code><br>"
+            "💵 <b>Cheapest first</b> · ⚡ tap a country for live routes"
             "</blockquote>"
+            f"{loading_note}"
             f"{extra_note}"
         )
-        pfx = "s4a" if full else "s4s"
         kb = InlineKeyboardBuilder()
         for r in chunk:
             # Country flags are rendered as Telegram custom-emoji entities in text,
@@ -1319,16 +1595,8 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             ))
         kb.adjust(2)
         if not query and pages > 1:
-            nav = []
-            if page > 0:
-                nav.append(btn("◀️", f"{pfx}:{sid}:{page - 1}"))
-            nav.append(btn(f"{page + 1}/{pages}", "s4n"))
-            if page < pages - 1:
-                nav.append(btn("▶️", f"{pfx}:{sid}:{page + 1}"))
-            kb.row(*nav)
-        kb.row(btn("🔎 Search Country", f"s4cq:{sid}", style="success"), btn("🔄 Refresh", f"s4r:{sid}"))
-        if not full and not query:
-            kb.row(btn("🌍 All Countries", f"s4a:{sid}:0"))
+            country_pager(kb, sid, page, pages)
+        kb.row(btn("🔄 Refresh", f"s4r:{sid}"), btn("📦 My Orders", "s4h:0"))
         kb.row(btn("⬅️ Back", f"s4s:{sid}:0" if query else "buy", style="danger"))
         await edit(target, text, kb.as_markup())
 
@@ -1700,6 +1968,12 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             "otp": otp,
             "server": "Server 4",
             "status": "purchased",
+            # Keep the provider activation so My Orders can re-fetch the OTP
+            # from the number's session later (multiple codes per number).
+            "activation_id": task.get("activation_id"),
+            "operator": task.get("operator"),
+            "sid": task.get("sid"),
+            "country_id": task.get("country_id"),
             "date": now_utc,
             "created_at": now_utc,
         })

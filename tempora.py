@@ -710,31 +710,51 @@ class TemporaClient:
             return dict(self._cache["countries_map"][1])
 
         ops = await self._operators()
-        candidates: list[str | None] = list(ops[:4]) + [None]
+        # ``None`` == the bare (operator-less) gateway call.
+        candidates: list[str | None] = list(dict.fromkeys([*ops[:4], None]))
         merged: dict[str, str] = {}
         fatal_err = None
         transient_errs = 0
 
-        for op in candidates:
+        async def _fetch(op: str | None):
             nkey = f"cnt_op:{op or 'bare'}"
             if self._neg_get(nkey):
-                continue
+                return op, None, None
             kw = {"operator": op} if op is not None else {}
             data, err, _ = await self._json_request("getCountries", lane="rates", **kw)
+            return op, data, err
+
+        def _ingest(op: str | None, data, err: str | None) -> bool:
+            """Merge one response; return True when it produced countries."""
+            nonlocal fatal_err, transient_errs
+            nkey = f"cnt_op:{op or 'bare'}"
             if err in _FATAL_ERRORS:
                 fatal_err = err
-                break
+                return False
             if err in _ROUTING_ERRORS:
                 self._neg_set(nkey, err)
-                continue
+                return False
             if err in _TRANSIENT_ERRORS:
                 transient_errs += 1
-                continue
-            items = catalog_items(data, "countries") if data is not None else []
-            for cid, cname in items:
+                return False
+            before = len(merged)
+            for cid, cname in (catalog_items(data, "countries") if data is not None else []):
                 merged.setdefault(str(cid), str(cname).strip())
-            if merged:
-                break
+            return len(merged) > before
+
+        # Fast path: one gateway call usually returns the whole map, so try the
+        # first operator alone.  Everything else is only fallback.
+        first_op = candidates[0]
+        op, data, err = await _fetch(first_op)
+        if not _ingest(op, data, err):
+            rest = [c for c in candidates[1:] if not self._neg_get(f"cnt_op:{c or 'bare'}")]
+            if rest and not fatal_err:
+                # Fallbacks used to run one-after-another (up to 4 extra
+                # round-trips = several seconds of "loading").  Fire them
+                # together instead: same result, one round-trip of waiting.
+                for op, data, err in await asyncio.gather(*(_fetch(c) for c in rest)):
+                    if _ingest(op, data, err):
+                        break
 
         if not merged:
             if fatal_err:
@@ -944,7 +964,16 @@ class TemporaClient:
             self._cache[f"offers:{sid}:1"] = (now, list(bulk_rows))
             return [dict(r) for r in bulk_rows]
 
-        # Per-country scan path (bounded concurrency + deadline so UI never hangs)
+        # Per-country scan path.
+        #
+        # A full scan means ~200 countries x every operator = hundreds of
+        # provider calls. Firing them all at once makes the provider answer
+        # with rate-limit/"ERROR" responses, and the old code then raised
+        # "Route Busy" so the whole All-Countries page failed. Now the scan is
+        # adaptive: it backs off when the provider starts rejecting calls,
+        # publishes partial results into the cache after every batch (so the
+        # UI can show what is already known) and only reports the provider as
+        # busy when literally nothing could be read.
         names = await self.countries()
         if not names:
             return []
@@ -953,11 +982,21 @@ class TemporaClient:
         rows: list[dict] = []
         transient_failures = 0
         scanned = 0
-        deadline = time.monotonic() + (18.0 if full else 14.0)
-        batch_size = 18
+        failed_cids: list[str] = []
+        # Full scans run in the background warmer, so they may take longer.
+        deadline = time.monotonic() + (40.0 if full else 16.0)
+        batch_size = 12
+
+        def _publish() -> None:
+            """Expose the rows collected so far so the UI is never blocked."""
+            if not rows:
+                return
+            snapshot = [dict(r) for r in rows]
+            self._cache[cache_key] = (time.time(), snapshot)
 
         for idx in range(0, len(target_cids), batch_size):
             if idx > 0 and time.monotonic() >= deadline:
+                failed_cids.extend(target_cids[idx:])
                 break
             batch = target_cids[idx:idx + batch_size]
             scanned += len(batch)
@@ -965,20 +1004,50 @@ class TemporaClient:
                 *[self.country_offers(sid, cid, force=force) for cid in batch],
                 return_exceptions=True,
             )
-            for item in batch_res:
+            batch_failed = []
+            for cid, item in zip(batch, batch_res):
                 if isinstance(item, ProviderUnavailable):
                     if item.code in _FATAL_ERRORS:
                         raise item
                     transient_failures += 1
+                    batch_failed.append(cid)
                 elif isinstance(item, Exception):
                     transient_failures += 1
+                    batch_failed.append(cid)
                 elif item:
                     rows.extend(item)
+            failed_cids.extend(batch_failed)
+            _publish()
+            # Whole batch rejected -> the provider is throttling us. Slow down
+            # gradually instead of burning the remaining budget on failures.
+            if len(batch_failed) == len(batch):
+                await asyncio.sleep(min(2.0, 0.4 * (idx // max(1, batch_size) + 1)))
+
+        # One bounded retry pass for countries that failed transiently.
+        if failed_cids and rows is not None:
+            retry = failed_cids[:24]
+            if retry:
+                await asyncio.sleep(0.35)
+                retry_res = await asyncio.gather(
+                    *[self.country_offers(sid, cid, force=force) for cid in retry],
+                    return_exceptions=True,
+                )
+                for item in retry_res:
+                    if isinstance(item, ProviderUnavailable):
+                        if item.code in _FATAL_ERRORS:
+                            raise item
+                    elif isinstance(item, Exception):
+                        pass
+                    elif item:
+                        rows.extend(item)
 
         if not rows and scanned > 0 and transient_failures >= scanned:
             raise ProviderUnavailable("Provider live rates are temporarily busy.", code="CONNECTION")
 
-        self._cache[cache_key] = (time.time(), rows)
+        _publish()
+        if not rows and transient_failures == 0:
+            # Genuinely no stock (no provider errors): safe to cache the empty result.
+            self._cache[cache_key] = (time.time(), [])
         return [dict(r) for r in rows]
 
     async def live_offer(self, sid: str, cid: str, op: str, max_age: float = 15) -> dict | None:
