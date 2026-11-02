@@ -2317,6 +2317,10 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                     try:
                         rows, names = await cached_service_offers(sid, full=False, force=True)
                         remember_snapshot(sid, rows, names)
+                        if not snapshot_payload(sid):
+                            # Cold boot: warm the complete list once so the first
+                            # user tap already has every country.
+                            schedule_warm(sid)
                     except ProviderUnavailable:
                         pass
             except Exception as e:

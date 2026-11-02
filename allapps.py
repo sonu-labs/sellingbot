@@ -2342,6 +2342,10 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                         rows, names = await cached_service_offers(sid, full=False, force=True)
                         # Keep the shared snapshot in sync with the same provider refresh.
                         remember_snapshot(sid, rows, names)
+                        if not snapshot_payload(sid):
+                            # Cold boot: warm the complete list once so the first
+                            # user tap already has every country.
+                            schedule_warm(sid)
                     except ProviderUnavailable:
                         pass
             except Exception as e:
