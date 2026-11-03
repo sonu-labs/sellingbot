@@ -68,6 +68,18 @@ async def resolve_bot_username(bot: Any) -> str:
     return _RUNTIME_BOT_USERNAME
 
 
+# The public name shown to buyers. Provider / panel names (TGPVA, TG-Lion,
+# TemporaSMS, LZT Market, SMM panels, ...) are internal and must never appear
+# on a user-side screen: every "where did this number come from" line shows
+# this label instead.
+PROVIDER_LABEL = "TGA Store"
+
+
+def provider_label() -> str:
+    """Public label for anything the user would otherwise read as a supplier."""
+    return PROVIDER_LABEL
+
+
 def updates_channel() -> str:
     """Updates channel username — the same env-backed value everywhere."""
     return (_CFG_UPDATES_CHANNEL or "").lstrip("@")

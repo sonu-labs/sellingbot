@@ -234,15 +234,15 @@ def status_emoji(status: str) -> str:
 
 def explain_status(norm: str) -> str:
     return {
-        "completed": "The provider marked this order complete. The quantity should now be delivered.",
+        "completed": "Your order is complete. The quantity has been delivered.",
         "partial": "Only part of the quantity was delivered. Remains is what was not delivered. Contact support if you were charged for the rest.",
-        "canceled": "The provider canceled this order. The charge is returned to your balance automatically.",
-        "failed": "The provider failed this order. The charge is returned to your balance automatically.",
+        "canceled": "This order was cancelled. The charge is returned to your balance automatically.",
+        "failed": "This order could not be completed. The charge is returned to your balance automatically.",
         "in_progress": "Delivery is in progress. Status is checked automatically about every minute.",
         "pending": "The order is queued and has not started yet.",
-        "placing": "The order is being sent to the provider.",
-        "unknown": "This status came from the provider. Tap Refresh in a moment.",
-    }.get(norm, "The latest status has been received from the provider.")
+        "placing": "Your order is being processed. This screen updates automatically.",
+        "unknown": "This is the latest status. Tap Refresh in a moment.",
+    }.get(norm, "The latest status has been received. Tap Refresh again in a moment.")
 
 
 def normalize_link(raw: str):
@@ -1189,7 +1189,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 await state.clear()
                 return await edit_html(
                     cq.message,
-                    "<h2>❌ No Panel Configured</h2><blockquote><i>This service has no provider panel behind it. Please contact an admin.</i></blockquote>",
+                    "<h2>❌ No Panel Configured</h2><blockquote><i>This service is temporarily unavailable. Please contact Support.</i></blockquote>",
                 )
 
             balance = get_balance_inr(uid)
@@ -1213,7 +1213,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
 
             await edit_html(
                 cq.message,
-                "<h2>⏳ Placing Your Order</h2><blockquote><i>Sending the request to the provider. Do not tap the button again.</i></blockquote>",
+                "<h2>⏳ Placing Your Order</h2><blockquote><i>Placing your order. Please do not tap the button again.</i></blockquote>",
             )
             success, resp, raw = await smm_api_call(
                 panel, "add", service=svc["provider_service_id"], link=link, quantity=qty
@@ -1235,7 +1235,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 return await edit_html(
                     cq.message,
                     "<h2>❌ Order Not Placed</h2>"
-                    "<blockquote><i>The provider did not accept the order. Your balance was not charged. "
+                    "<blockquote><i>The order was not accepted. Your balance was not charged. "
                     "Try again in a moment, or contact support with this time.</i></blockquote>",
                     kb.as_markup(),
                 )
@@ -1263,7 +1263,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 return await edit_html(
                     cq.message,
                     "<h2>❌ Insufficient Balance</h2>"
-                    "<blockquote><i>Another order used the balance first. A cancel was attempted on the provider order.</i></blockquote>",
+                    "<blockquote><i>Another order used the balance first. This order was cancelled automatically.</i></blockquote>",
                     kb.as_markup(),
                 )
 
@@ -1346,7 +1346,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
     async def show_live_status(target, order, *, edit: bool, notify_user: bool, actor_id: int):
         panel = panel_by_id(order.get("panel_id"))
         if not panel or not order.get("provider_order_id"):
-            text = render_status(order, order.get("status") or "Unknown", "The provider order id is missing, so a live check could not run.")
+            text = render_status(order, order.get("status") or "Unknown", "The live check could not run yet. Please try again in a moment.")
             if edit:
                 await edit_html(target, text, status_keyboard(order["_id"]))
             else:
@@ -1363,7 +1363,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             text = (
                 "<h2>❌ Live Status Unavailable</h2>"
                 + card(
-                    "📡 <i>The provider did not respond. Your balance is safe.</i>",
+                    "📡 <i>No response received. Your balance is safe.</i>",
                     f"📊 <b>Last status:</b> {h(order.get('status'))}",
                     f"🆔 <b>Order ID:</b> <code>{h(order['_id'])}</code>",
                 )

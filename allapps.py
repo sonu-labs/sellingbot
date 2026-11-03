@@ -744,7 +744,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                     return await fn(call, *a, **k)
                 except ProviderUnavailable:
                     try:
-                        await call.answer("⚠️ Provider is busy right now. Nothing was charged — please retry.", show_alert=True)
+                        await call.answer("⚠️ Service is busy right now. Nothing was charged — please retry.", show_alert=True)
                     except Exception:
                         pass
                 except Exception:
@@ -1382,7 +1382,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             "<blockquote>"
             f"🟢 <b>Active sessions:</b> <code>{len(active)}</code> · "
             f"📄 <b>Page:</b> <code>{page + 1}</code><br>"
-            "Tap an order to view its number, receive the OTP again (while the provider session is "
+            "Tap an order to view its number, receive the OTP again (while the session is "
             "still open) or check the refund status."
             "</blockquote>"
         )
@@ -1482,9 +1482,9 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             text += f"<blockquote>🔑 <b>Code:</b> <code>{escape(otp)}</code></blockquote>"
         elif active_task:
             text += ("<blockquote>⏳ <b>Live session is open</b> — tap <b>Get OTP Again</b> to fetch the "
-                     "latest code from the provider.</blockquote>")
+                     "latest code for this session.</blockquote>")
         else:
-            text += ("<blockquote>ℹ️ No OTP stored for this order. If the provider session is still "
+            text += ("<blockquote>ℹ️ No OTP stored for this order. If the session is still "
                      "open, <b>Get OTP Again</b> will fetch it.</blockquote>")
         await edit(call, text, order_detail_kb(order, active_task))
 
@@ -1501,13 +1501,13 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             return await call.answer("Order not found.", show_alert=True)
         act = str(order.get("activation_id") or "").strip()
         if not act:
-            return await call.answer("This order has no provider session to re-check.", show_alert=True)
+            return await call.answer("This order has no active session to re-check.", show_alert=True)
         await call.answer("📩 Checking provider…")
         try:
             state, val = await client.get_status(act)
         except Exception as e:
             print(f"[server3] history otp error: {e!r}")
-            return await call.answer("⚠️ Provider is busy right now. Please retry in a moment.", show_alert=True)
+            return await call.answer("⚠️ Service is busy right now. Please retry in a moment.", show_alert=True)
         if state == "otp" and val:
             await dbq(orders_col.update_one, {"_id": order["_id"]}, {"$set": {"otp": str(val), "status": "purchased"}})
             try:  # best effort: the order row above is the source of truth
@@ -1537,8 +1537,8 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
         if state == "cancelled":
             await dbq(orders_col.update_one, {"_id": order["_id"]},
                       {"$set": {"status": "cancelled"}})
-            return await call.answer("❌ The provider closed this session without an OTP.", show_alert=True)
-        return await call.answer("⏳ No OTP yet — the provider session is still open. Try again shortly.",
+            return await call.answer("❌ This session closed without an OTP.", show_alert=True)
+        return await call.answer("⏳ No OTP yet — the session is still open. Try again shortly.",
                                  show_alert=True)
 
     async def open_service_direct(msg: Message, wanted: str):
@@ -2306,7 +2306,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 if state == "otp":
                     return await deliver_otp(task, val)
                 if state == "cancelled":
-                    return await refund_and_notify(task, "❌ <b>Order was cancelled by the provider.</b>")
+                    return await refund_and_notify(task, "❌ <b>Order was cancelled by the service.</b>")
                 if time.time() - last_ui >= UI_REFRESH_EVERY:
                     text, kb = wait_view(task, elapsed)
                     await safe_edit(task, text, kb)
@@ -2328,13 +2328,13 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 show_alert=True)
         r = await client.cancel(act)
         if r == "early":
-            return await call.answer("⚠️ The provider does not allow cancelling yet. Try again shortly.", show_alert=True)
+            return await call.answer("⚠️ Cancelling is not available yet. Try again shortly.", show_alert=True)
         if r == "error":
             state, val = await client.get_status(act)
             if state == "otp":
                 await call.answer("OTP just arrived!", show_alert=False)
                 return await deliver_otp(task, val)
-            return await call.answer("⚠️ Provider error. Please try again in a moment.", show_alert=True)
+            return await call.answer("⚠️ Service error. Please try again in a moment.", show_alert=True)
         await call.answer("✅ Cancelled & refunded", show_alert=False)
         await refund_and_notify(task, "🛑 <b>Order cancelled.</b>")
 
@@ -2403,7 +2403,7 @@ async def send_s3_operator_menu_direct(target_msg: Message, service: str, countr
     try:
         rows = [r for r in await client.service_offers(sid) if r["country_id"] == cid] if cid else []
     except ProviderUnavailable:
-        return await target_msg.answer("⚠️ Provider is busy right now. Please try again in a moment.")
+        return await target_msg.answer("⚠️ Service is busy right now. Please try again in a moment.")
     if not rows:
         kb = InlineKeyboardMarkup(inline_keyboard=[[btn("📂 Choose another country", f"s3s:{sid}:0")]])
         return await target_msg.answer(f"❌ <b>{escape(country_name)}</b> is currently out of stock on Server 3.", reply_markup=kb)

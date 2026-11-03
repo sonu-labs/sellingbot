@@ -1080,7 +1080,7 @@ def register_otp_handlers(*, dp, bot, db, users_col, api_key, rate, markup=0, se
             text += f"\nOTP: <code>{escape(order['otp'])}</code>"
             rows.append([InlineKeyboardButton(text="📋 Copy OTP", copy_text=CopyTextButton(text=order["otp"][:256]))])
         if order["status"] == "waiting":
-            text += "\nAuto-check active. Refund only after provider confirms cancellation."
+            text += "\nAuto-check active. Refund only after the order is confirmed cancelled."
             rows.append([button("📩 Check OTP", f"otp:check:{oid}"), button("❌ Cancel", f"otp:cancel:{oid}")])
         if order["status"] in ("allocating", "review"):
             text += "\nAllocation awaiting reconciliation. Do not repurchase; contact support with this order ID."
