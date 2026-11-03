@@ -1,4 +1,4 @@
-"""Standalone harness: exercise the Server 2 API-key admin panel for real.
+"""Standalone harness: exercise the real admin panel for real.
 
 ``bot.py`` builds its Mongo client, dispatcher and handlers at import time, so
 the harness stubs ``pymongo.MongoClient`` with an in-memory fake, imports the
@@ -273,6 +273,53 @@ async def main():
     denied = await invoke_callback("s2keys_home", user_id=1234)
     assert denied.toasts and denied.toasts[0][1] is True, denied.toasts
     print("AUTH OK")
+
+    # 7. Dashboard switches: 📚 API Docs ON → button present in the user menu.
+    bot_module.invalidate_cache()
+    panel = await invoke_callback("admin_refresh")
+    admin_labels = [b.text for row in panel.message.reply_markup.inline_keyboard for b in row]
+    assert any("API Docs: ON" in label for label in admin_labels), admin_labels
+    _text, menu = bot_module.build_main_menu(ADMIN_ID, "Admin")
+    menu_labels = [b.text for row in menu.inline_keyboard for b in row]
+    assert any("API Docs" in label for label in menu_labels), menu_labels
+    print("DOCS ON OK", menu_labels)
+
+    # 8. Admin turns it OFF → the button disappears and the callback is blocked.
+    toggled = await invoke_callback("admin_toggle:api_docs")
+    assert bot_module.get_feature_settings()["api_docs_enabled"] is False
+    _text, menu_off = bot_module.build_main_menu(ADMIN_ID, "Admin")
+    menu_off_labels = [b.text for row in menu_off.inline_keyboard for b in row]
+    assert not any("API Docs" in label for label in menu_off_labels), menu_off_labels
+    blocked = await invoke_callback("api_docs")
+    assert blocked.toasts and "unavailable" in (blocked.toasts[0][0] or "").lower(), blocked.toasts
+    assert toggled.toasts and "disabled" in (toggled.toasts[0][0] or "").lower(), toggled.toasts
+    print("DOCS OFF OK", menu_off_labels)
+
+    # 9. The dedicated 🎛️ Switches screen toggles and stays on the same screen.
+    switches = await invoke_callback("admin_open:switches")
+    assert "Dashboard Switches" in switches.message.text, switches.message.text
+    sw_labels = [b.text for row in switches.message.reply_markup.inline_keyboard for b in row]
+    assert any("API Docs: OFF" in label for label in sw_labels), sw_labels
+    again = await invoke_callback("switch_toggle:api_docs", message=switches.message)
+    assert "Dashboard Switches" in again.message.text
+    assert bot_module.get_feature_settings()["api_docs_enabled"] is True
+    _text, menu_on = bot_module.build_main_menu(ADMIN_ID, "Admin")
+    assert any("API Docs" in b.text for row in menu_on.inline_keyboard for b in row)
+    print("SWITCHES OK")
+
+    # 10. Every paginated list keeps the "• N •" current-page marker after the
+    #     keyboard goes through the Premium conversion.
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    import rich_messages
+
+    markup = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="1", callback_data="p:0"),
+        InlineKeyboardButton(text="• 2 •", callback_data="noop"),
+        InlineKeyboardButton(text="3", callback_data="p:2"),
+    ]])
+    converted = [b.text for row in rich_messages.premium_markup(markup).inline_keyboard for b in row]
+    assert converted == ["1", "• 2 •", "3"], converted
+    print("PAGE MARKER OK", converted)
 
     print("PANEL OK")
 

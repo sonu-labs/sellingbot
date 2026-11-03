@@ -880,6 +880,7 @@ def get_feature_settings() -> dict:
             "smm_enabled": True,
             "whatsapp_enabled": True,
             "store_enabled": default_store,
+            "api_docs_enabled": True,
             "maintenance_enabled": False,
             "refer_bonus": 0.1,
             "refer_commission_percent": 2.0,
@@ -990,17 +991,21 @@ def build_main_menu(user_id: int, full_name: str) -> tuple[str, InlineKeyboardMa
     if features.get("smm_enabled", True):
         rows.append([premium_button(text=f"🚀 {tr(user, 'smm')}", callback_data="smm_open")])
 
+    # API Docs is an admin switch: on → the button is part of the dashboard,
+    # off → it disappears completely (and the callback answers "unavailable").
+    docs_on = bool(features.get("api_docs_enabled", True))
+    store_on = bool(features.get("store_enabled", True))
+    store_btn = premium_button(text=f"🏪 {tr(user, 'store')}", callback_data="store_menu")
     api_btn = premium_button(
         text=f"📚 {tr(user, 'api_docs')}",
         callback_data="api_docs",
         icon_custom_emoji_id=API_DOCS_EMOJI_ID,
     )
-    if features.get("store_enabled", True):
-        rows.append([
-            premium_button(text=f"🏪 {tr(user, 'store')}", callback_data="store_menu"),
-            api_btn,
-        ])
-    else:
+    if store_on and docs_on:
+        rows.append([store_btn, api_btn])
+    elif store_on:
+        rows.append([store_btn])
+    elif docs_on:
         rows.append([api_btn])
 
     rows.extend([
@@ -1324,6 +1329,8 @@ async def settings_currency(cq: CallbackQuery):
 
 @dp.callback_query(F.data == "api_docs")
 async def api_docs(cq: CallbackQuery):
+    if not get_feature_settings().get("api_docs_enabled", True):
+        return await cq.answer("⚠️ API Docs is currently unavailable.", show_alert=True)
     user = users_col.find_one({"_id": cq.from_user.id}) or {}
     kb = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text=f"⬅️ {tr(user, 'back')}", callback_data="back_main")]
@@ -6261,6 +6268,7 @@ def admin_panel_markup() -> InlineKeyboardMarkup:
     smm = "ON" if features.get("smm_enabled", True) else "OFF"
     wa = "ON" if features.get("whatsapp_enabled", True) else "OFF"
     store = "ON" if features.get("store_enabled", True) else "OFF"
+    docs = "ON" if features.get("api_docs_enabled", True) else "OFF"
     maint = "ON" if features.get("maintenance_enabled", False) else "OFF"
     return InlineKeyboardMarkup(inline_keyboard=[
         [
@@ -6298,6 +6306,11 @@ def admin_panel_markup() -> InlineKeyboardMarkup:
         [
             premium_button(text="🏪 Store Control", callback_data="admin_open:store"),
             premium_button(text="🌐 SMM Control", callback_data="smm_adm_back"),
+        ],
+        [
+            # API Docs visibility switch for the user dashboard.
+            premium_button(text=f"📚 API Docs: {docs}", callback_data="admin_toggle:api_docs"),
+            premium_button(text="🎛️ Switches", callback_data="admin_open:switches"),
         ],
         [
             premium_button(text="👥 Users & VIP", callback_data="admin_open:users"),
@@ -6342,7 +6355,8 @@ async def render_admin_panel(message: Message, edit: bool = False):
         "<blockquote>"
         f"🚀 <b>SMM:</b> <code>{'ON' if features.get('smm_enabled', True) else 'OFF'}</code> · "
         f"{wa_icon()} <b>WhatsApp:</b> <code>{'ON' if features.get('whatsapp_enabled', True) else 'OFF'}</code> · "
-        f"🏪 <b>Store:</b> <code>{'ON' if features.get('store_enabled', True) else 'OFF'}</code><br>"
+        f"🏪 <b>Store:</b> <code>{'ON' if features.get('store_enabled', True) else 'OFF'}</code> · "
+        f"📚 <b>API Docs:</b> <code>{'ON' if features.get('api_docs_enabled', True) else 'OFF'}</code><br>"
         f"📢 <b>Force-Join:</b> <code>{fsub_state}</code> · "
         f"🎁 <b>Referral:</b> <code>₹{refer_bonus:.2f} + {refer_comm:g}%</code>"
         "</blockquote>"
@@ -6369,34 +6383,133 @@ async def admin_refresh(cq: CallbackQuery, state: FSMContext):
     await cq.answer("Panel refreshed")
 
 
-@dp.callback_query(F.data.startswith("admin_toggle:"))
-async def admin_toggle_feature(cq: CallbackQuery):
-    if not is_admin(cq.from_user.id):
-        return await cq.answer("Access denied", show_alert=True)
-    feature = cq.data.split(":", 1)[1]
-    field = {
-        "smm": "smm_enabled",
-        "whatsapp": "whatsapp_enabled",
-        "store": "store_enabled",
-        "maintenance": "maintenance_enabled",
-    }.get(feature)
+# feature name (callback) -> bot_features field
+FEATURE_SWITCH_FIELDS = {
+    "smm": "smm_enabled",
+    "whatsapp": "whatsapp_enabled",
+    "store": "store_enabled",
+    "api_docs": "api_docs_enabled",
+    "maintenance": "maintenance_enabled",
+}
+FEATURE_SWITCH_LABELS = {
+    "smm": "SMM",
+    "whatsapp": "WhatsApp",
+    "store": "Store",
+    "api_docs": "API Docs",
+    "maintenance": "Maintenance",
+}
+
+
+def toggle_feature_switch(feature: str) -> tuple[str, bool] | None:
+    """Flip one dashboard switch in Mongo. Returns ``(field, new_value)``."""
+    field = FEATURE_SWITCH_FIELDS.get(feature)
     if not field:
-        return await cq.answer("Unknown switch", show_alert=True)
+        return None
     default_val = False if feature == "maintenance" else True
-    current = get_feature_settings().get(field, default_val)
-    new_val = not current
-    settings_col.update_one(
-        {"_id": "bot_features"}, {"$set": {field: new_val}}, upsert=True
-    )
-    invalidate_cache()   # service switch applies on the very next tap
+    new_val = not bool(get_feature_settings().get(field, default_val))
+    settings_col.update_one({"_id": "bot_features"}, {"$set": {field: new_val}}, upsert=True)
+    invalidate_cache()   # the switch applies on the very next tap
     if feature == "store":
         settings_col.update_one(
             {"_id": "server_config"},
             {"$set": {"store_status": "on" if new_val else "off"}},
             upsert=True,
         )
+        invalidate_cache()
+    return field, new_val
+
+
+@dp.callback_query(F.data.startswith("admin_toggle:"))
+async def admin_toggle_feature(cq: CallbackQuery):
+    if not is_admin(cq.from_user.id):
+        return await cq.answer("Access denied", show_alert=True)
+    feature = cq.data.split(":", 1)[1]
+    result = toggle_feature_switch(feature)
+    if not result:
+        return await cq.answer("Unknown switch", show_alert=True)
+    _field, new_val = result
     await render_admin_panel(cq.message, edit=True)
-    await cq.answer(f"{feature.title()} {'enabled' if new_val else 'disabled'}")
+    await cq.answer(
+        f"{FEATURE_SWITCH_LABELS.get(feature, feature)} {'enabled' if new_val else 'disabled'}"
+    )
+
+
+@dp.callback_query(F.data.startswith("switch_toggle:"))
+async def switch_toggle_feature(cq: CallbackQuery):
+    """Same switches, but keep the 🎛️ Dashboard Switches screen open."""
+    if not is_admin(cq.from_user.id):
+        return await cq.answer("Access denied", show_alert=True)
+    feature = cq.data.split(":", 1)[1]
+    result = toggle_feature_switch(feature)
+    if not result:
+        return await cq.answer("Unknown switch", show_alert=True)
+    _field, new_val = result
+    await render_feature_switches(cq)
+    await cq.answer(
+        f"{FEATURE_SWITCH_LABELS.get(feature, feature)} {'enabled' if new_val else 'disabled'}"
+    )
+
+
+def feature_switches_markup() -> InlineKeyboardMarkup:
+    """Every user-menu on/off switch on one screen (incl. API Docs)."""
+    f = get_feature_settings()
+
+    def on_off(flag) -> str:
+        return "🟢 ON" if flag else "🔴 OFF"
+
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            premium_button(
+                text=f"🚀 SMM: {on_off(f.get('smm_enabled', True))}",
+                callback_data="switch_toggle:smm",
+            ),
+            premium_button(
+                text=f"💬 WhatsApp: {on_off(f.get('whatsapp_enabled', True))}",
+                callback_data="switch_toggle:whatsapp",
+            ),
+        ],
+        [
+            premium_button(
+                text=f"🏪 Store: {on_off(f.get('store_enabled', True))}",
+                callback_data="switch_toggle:store",
+            ),
+            premium_button(
+                text=f"📚 API Docs: {on_off(f.get('api_docs_enabled', True))}",
+                callback_data="switch_toggle:api_docs",
+            ),
+        ],
+        [
+            premium_button(
+                text=f"🛠️ Maintenance: {on_off(f.get('maintenance_enabled', False))}",
+                callback_data="switch_toggle:maintenance",
+            )
+        ],
+        [
+            premium_button(text="⬅️ Admin Panel", callback_data="admin_refresh"),
+        ],
+    ])
+
+
+async def render_feature_switches(cq: CallbackQuery):
+    f = get_feature_settings()
+
+    def on_off(flag) -> str:
+        return "🟢 <code>ON</code>" if flag else "🔴 <code>OFF</code>"
+
+    text = (
+        "<h2>🎛️ Dashboard Switches</h2>"
+        "<blockquote>Ye switches turant apply hote hain — user menu ka button "
+        "usi tap pe aana/jaana band ho jata hai.</blockquote>"
+        "<blockquote>"
+        f"🚀 <b>SMM:</b> {on_off(f.get('smm_enabled', True))}<br>"
+        f"{wa_icon()} <b>WhatsApp:</b> {on_off(f.get('whatsapp_enabled', True))}<br>"
+        f"🏪 <b>Store:</b> {on_off(f.get('store_enabled', True))}<br>"
+        f"📚 <b>API Docs:</b> {on_off(f.get('api_docs_enabled', True))}<br>"
+        f"🛠️ <b>Maintenance:</b> {on_off(f.get('maintenance_enabled', False))}"
+        "</blockquote>"
+        "<p>👇 <i>Kisi bhi switch ko tap karke ON/OFF karo:</i></p>"
+    )
+    await cq.message.edit_text(text, reply_markup=feature_switches_markup(), parse_mode="HTML")
 
 
 @dp.callback_query(F.data.startswith("admin_open:"))
@@ -6405,6 +6518,10 @@ async def admin_open_section(cq: CallbackQuery, state: FSMContext):
         return await cq.answer("Access denied", show_alert=True)
     await state.clear()
     section = cq.data.split(":", 1)[1]
+
+    if section == "switches":
+        await render_feature_switches(cq)
+        return
 
     if section == "servers":
         await cq.answer("Loading server status...")

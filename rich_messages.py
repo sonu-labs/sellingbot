@@ -603,6 +603,10 @@ def premium_button(
 
     # Strip leading emoji (and variation selector) and detect icon if not already set
     stripped_text = raw_text.lstrip()
+    # "• 3 •" is the current-page marker used by every paginated country list.
+    # Remember it so the dots survive the cleaning below instead of collapsing
+    # the highlighted page into a plain page number.
+    page_marker = stripped_text.startswith("• ") and stripped_text.endswith(" •")
     if stripped_text.startswith("• ") and stripped_text.endswith(" •"):
         stripped_text = stripped_text[2:-2].strip()
     elif stripped_text.startswith("• "):
@@ -670,6 +674,9 @@ def premium_button(
     cleaned_text = re.sub(r"^[‹<>»]+\s*", "", cleaned_text)
     cleaned_text = re.sub(r"\s*[›<>«]+$", "", cleaned_text).strip()
     cleaned_text = cleaned_text or "•"
+    if page_marker and cleaned_text and cleaned_text != "•":
+        # Restore the "• N •" current-page marker exactly as the list built it.
+        cleaned_text = f"• {cleaned_text} •"
     updates["text"] = convert_currency(cleaned_text, currency)
     return button.model_copy(update=updates)
 
