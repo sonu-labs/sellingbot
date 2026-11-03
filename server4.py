@@ -420,37 +420,35 @@ CUSTOM_FLAG_NAME_ALIASES = {
     "wales": "🏴\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f",
 }
 
-# Every ID must belong to one of the bot's own premium packs, otherwise
-# Telegram renders whatever glyph that foreign pack happens to hold - that is
-# how the Server 4 app rows ended up showing random symbols instead of the app
-# icon. Each app maps to a plain emoji and the ID is resolved through
-# rich_messages.EMOJI_IDS, so the icon is always pack-verified. Telegram and
-# WhatsApp keep the owner-supplied brand IDs.
-APP_EMOJI_CHARS = {
-    "google / gmail": "\U0001F4E7",
-    "instagram": "\U0001F4F8",
-    "chatgpt / openai": "\U0001F916",
-    "twitter / x": "\U0001F426",
-    "tiktok": "\U0001F3B5",
-    "facebook": "\U0001F465",
-    "amazon": "\U0001F6D2",
-    "discord": "\U0001F3AE",
-    "netflix": "\U0001F3AC",
-    "snapchat": "\U0001F47B",
-    "microsoft": "\U0001F4BB",
-    "apple": "\U0001F34F",
-    "uber": "\U0001F697",
-    "paypal": "\U0001F4B3",
-    "spotify": "\U0001F3A7",
-    "steam": "\U0001F3AE",
-    "reddit": "\U0001F47D",
-    "tinder": "\U0001F498",
+# Home-screen popular app icons (owner-supplied Premium IDs).
+#
+# These IDs are the real brand logos the storefront must show - do not replace
+# them with generic emoji from the bundled packs. Only the factory fallback for
+# an app that is not in this table is resolved from our own pack (the phone
+# icon), because the previous foreign fallback ID rendered as an unrelated
+# glyph (random faces) in log posts.
+APP_CUSTOM_EMOJI_IDS = {
+    "telegram": TELEGRAM_EMOJI_ID,
+    "whatsapp": WHATSAPP_EMOJI_ID,
+    "google / gmail": "5796209712009581332",
+    "instagram": "5348533850429470257",
+    "chatgpt / openai": "5796185041717433060",
+    "twitter / x": "4997271698177787448",
+    "tiktok": "5397672154651181662",
+    "facebook": "5933728045067145810",
+    "amazon": "5877216935560613534",
+    "discord": "5935845927800551672",
+    "netflix": "5877576553172308576",
+    "snapchat": "5359441366554255082",
+    "microsoft": "5812213339975060848",
+    "apple": "4988036964440606257",
+    "uber": "5298715455316303708",
+    "paypal": "5352652333224310553",
+    "spotify": "5868508172108435919",
+    "steam": "5373144051690258848",
+    "reddit": "5330321861949539755",
+    "tinder": "5174973624997642929",
 }
-APP_CUSTOM_EMOJI_IDS = {"telegram": TELEGRAM_EMOJI_ID, "whatsapp": WHATSAPP_EMOJI_ID}
-for _app_key, _app_char in APP_EMOJI_CHARS.items():
-    if _RM_EMOJI_IDS.get(_app_char):
-        APP_CUSTOM_EMOJI_IDS[_app_key] = _RM_EMOJI_IDS[_app_char]
-# Neutral, pack-verified fallback (the phone icon) for unmapped apps.
 OTHER_APP_CUSTOM_EMOJI_ID = _RM_EMOJI_IDS["\U0001F4F2"]
 
 
