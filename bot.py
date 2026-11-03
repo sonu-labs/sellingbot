@@ -96,6 +96,7 @@ import country_flags
 import server2_settings
 
 from branding import (
+    provider_label,
     bot_deep_link,
     get_bot_username,
     resolve_bot_username,
@@ -2316,12 +2317,12 @@ async def s2_order_detail(cq: CallbackQuery):
         f"📞 <b>Number:</b> <code>{number}</code><br>"
         f"💵 <b>Price:</b> <code>₹{price:.2f}</code><br>"
         f"📌 <b>Status:</b> {html.escape(str(order.get('status') or 'purchased').capitalize())} · "
-        f"<code>{api.upper()}</code><br>"
+        f"<code>{escape(provider_label())}</code><br>"
         f"🕒 <b>Date:</b> {date_txt}"
         "</blockquote>"
         + ("<blockquote>⏳ <b>Session active</b> — tap <b>Get Code</b> to receive the login OTP again.</blockquote>"
            if has_hash else
-           "<blockquote>ℹ️ This order has no stored provider session, so codes cannot be re-requested.</blockquote>")
+           "<blockquote>ℹ️ This order has no active session, so codes cannot be re-requested.</blockquote>")
     )
     await cq.message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
