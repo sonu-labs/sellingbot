@@ -347,6 +347,102 @@ async def main():
     assert blocked_gw.toasts and "api key" in (blocked_gw.toasts[0][0] or "").lower(), blocked_gw.toasts
     print("FAMPAY GUARD OK")
 
+    # 13. Server 2: an OTP must always produce a sales-channel + admin log.
+    #     (This used to die on an undefined `inr_price`, so nothing was sent.)
+    sent = []
+
+    async def _capture_send(chat_id, text, **kwargs):
+        sent.append((chat_id, text))
+        return types.SimpleNamespace(message_id=1)
+
+    original_send = bot_module.bot.send_message
+    bot_module.bot.send_message = _capture_send
+    try:
+        # A purchased S2 order, as stored by srv2_buy_number.
+        bot_module.orders_col.insert_one({
+            "_id": "s2-order-1", "user_id": ADMIN_ID, "country": "India",
+            "number": "919876543210", "price": 43.23, "server": 2,
+            "status": "purchased", "hash": "abc123", "api": "tgpva",
+            "country_code": "22",
+        })
+        order = bot_module.orders_col.find_one({"_id": "s2-order-1"})
+        ok = await bot_module.s2_send_purchase_log(
+            ADMIN_ID, "919876543210", "123456", "none",
+            order_doc=order, user=types.SimpleNamespace(id=ADMIN_ID, username="buyer",
+                                                        full_name="Buyer"),
+        )
+        assert ok, "purchase log reported failure"
+        channels = [chat for chat, _text in sent]
+        assert bot_module.SALES in channels, channels
+        assert bot_module.ADMINLOG in channels, channels
+        public_text = next(t for c, t in sent if c == bot_module.SALES)
+        admin_text = next(t for c, t in sent if c == bot_module.ADMINLOG)
+        assert "New Number Purchase Successful" in public_text
+        assert "+91987654****10" in public_text, public_text
+        assert "43.23" in public_text, public_text
+        assert "@buyer" in admin_text and str(ADMIN_ID) in admin_text, admin_text
+        print("S2 PURCHASE LOG OK", channels)
+
+        # A re-requested code: admin log again, public channel not repeated.
+        sent.clear()
+        order = bot_module.orders_col.find_one({"_id": "s2-order-1"})
+        await bot_module.s2_send_purchase_log(
+            ADMIN_ID, "919876543210", "999888", "none", order_doc=order, repeat=True,
+        )
+        assert [c for c, _t in sent] == [bot_module.ADMINLOG], sent
+        assert "Code Received Again" in sent[0][1], sent[0][1]
+        print("S2 REPEAT LOG OK")
+
+        # The API debug log names who triggered the request.
+        sent.clear()
+        await bot_module.log_api_response(
+            "TGPVA", "getCode (OTP)", "https://x/api?apiKey=SECRET&number=1",
+            '{"ok":true}', user=types.SimpleNamespace(id=ADMIN_ID, username="buyer",
+                                                      full_name="Buyer"),
+            note="number=+919876543210",
+        )
+        assert len(sent) == 1, sent
+        debug = sent[0][1]
+        assert "API DEBUG LOG" in debug
+        assert "@buyer" in debug and str(ADMIN_ID) in debug, debug
+        assert "SECRET" not in debug, debug
+        print("S2 API DEBUG USER OK")
+
+        # 14. Real handler path: tap "Get Code" → OTP received → logs sent.
+        async def _fake_request_code(number, order_hash, api, user=None):
+            seen_user[0] = user
+            return "445566", "none"
+
+        seen_user = [None]
+        # Fresh purchase: the order has not been announced in the sales channel yet.
+        bot_module.orders_col.update_one(
+            {"_id": "s2-order-1"}, {"$set": {"public_logged": False, "status": "purchased"}}
+        )
+        original_request = bot_module.s2_request_code
+        bot_module.s2_request_code = _fake_request_code
+        try:
+            sent.clear()
+            call = await invoke_callback("srv2_otp:919876543210:abc123", user_id=ADMIN_ID)
+            assert call.message.edits, "OTP screen not edited"
+            assert "445566" in call.message.text, call.message.text
+            channels = [c for c, _t in sent]
+            assert bot_module.SALES in channels, channels
+            assert bot_module.ADMINLOG in channels, channels
+            assert seen_user[0] is not None and seen_user[0].id == ADMIN_ID
+            print("S2 OTP HANDLER LOG OK", channels)
+
+            # 15. History path: s2_code must log too (it never did before).
+            sent.clear()
+            await invoke_callback("s2_code:s2-order-1", user_id=ADMIN_ID)
+            channels = [c for c, _t in sent]
+            assert bot_module.ADMINLOG in channels, channels
+            assert bot_module.SALES not in channels, channels   # already posted once
+            print("S2 HISTORY LOG OK")
+        finally:
+            bot_module.s2_request_code = original_request
+    finally:
+        bot_module.bot.send_message = original_send
+
     print("PANEL OK")
 
 

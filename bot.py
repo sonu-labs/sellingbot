@@ -2016,18 +2016,56 @@ async def srv2_show_terms(cq: CallbackQuery):
     await cq.message.edit_text(terms_text, parse_mode="HTML", reply_markup=kb.as_markup())
 
 # ================= API DEBUG LOGGER =================
-async def log_api_response(api_name: str, action: str, url: str, raw_response: str, is_error: bool = False):
-    """Sends raw API responses to the Admin Log group for debugging."""
+def _api_log_actor(user=None) -> str:
+    """One line saying *who* triggered the API call (admin debug requirement)."""
+    if user is None:
+        return "• 🤖 <b>User:</b> <i>system / background</i>"
+    uid = getattr(user, "id", None)
+    if uid is None and isinstance(user, dict):
+        uid = user.get("id") or user.get("_id")
+        username = user.get("username")
+        full_name = user.get("full_name") or user.get("name")
+    else:
+        username = getattr(user, "username", None)
+        full_name = getattr(user, "full_name", None)
+    handle = f"@{html.escape(str(username))}" if username else "<i>no username</i>"
+    name = html.escape(str(full_name)) if full_name else "<i>no name</i>"
+    return (f"• 👤 <b>User:</b> {handle} ({name}) · "
+            f"<a href=\"tg://user?id={uid}\"><code>{uid}</code></a>")
+
+
+async def log_api_response(
+    api_name: str,
+    action: str,
+    url: str,
+    raw_response: str,
+    is_error: bool = False,
+    *,
+    user=None,
+    note: str | None = None,
+):
+    """Sends raw API responses to the Admin Log group for debugging.
+
+    ``user`` is whoever triggered the call (a ``types.User``, a user document or
+    ``None`` for background/system calls), so the admin log always answers
+    "kisne request bheja hai". ``note`` adds any extra context (order hash,
+    country, price, …).
+    """
     try:
         status_icon = "❌ ERROR / FAIL" if is_error else "✅ SUCCESS"
         # API Keys ko URL se hide kar diya taaki logs me key leak na ho
         safe_url = re.sub(r'(api_key|apiKey)=[^&]+', r'\1=HIDDEN_KEY', url)
         # Message lamba hone par Telegram block na kare, isliye 1000 characters limit
-        short_resp = str(raw_response)[:1000] 
-        
+        short_resp = str(raw_response)[:1000]
+
+        details = [_api_log_actor(user)]
+        if note:
+            details.append(f"• 📝 <b>Note:</b> {html.escape(str(note))}")
+
         log_text = (
             f"🛠 <b>API DEBUG LOG</b> | <code>{api_name}</code>\n"
             f"━━━━━━━━━━━━━━━━━━━━━\n"
+            f"{chr(10).join(details)}\n"
             f"<b>Action:</b> {action}\n"
             f"<b>Status:</b> {status_icon}\n"
             f"<b>Request:</b> <code>{safe_url}</code>\n\n"
@@ -2035,7 +2073,7 @@ async def log_api_response(api_name: str, action: str, url: str, raw_response: s
         )
         await bot.send_message(ADMINLOG, log_text, parse_mode="HTML")
     except Exception as e:
-        print(f"API Logger Failed: {e}")
+        logger.error("API debug log failed for %s/%s: %r", api_name, action, e)
 
 import urllib.parse
 import json
@@ -2074,7 +2112,9 @@ async def srv2_buy_number(cq: CallbackQuery):
                 async with session.get(url, timeout=35) as resp:
                     text_resp = await resp.text()
                     is_error = '"ok":true' not in text_resp.replace(" ", "")
-                    await log_api_response("TGPVA", "getNumber (Buy)", url, text_resp, is_error)
+                    await log_api_response("TGPVA", "getNumber (Buy)", url, text_resp, is_error,
+                                           user=cq.from_user,
+                                           note=f"country={code} · price=₹{inr_price:.2f}")
                     
                     data = json.loads(text_resp)
                     if data.get("ok"):
@@ -2090,7 +2130,9 @@ async def srv2_buy_number(cq: CallbackQuery):
                 async with session.get(url, timeout=35) as resp:
                     text_resp = await resp.text()
                     is_error = "ok" not in text_resp.lower()
-                    await log_api_response("TG-Lion", "getNumber (Buy)", url, text_resp, is_error)
+                    await log_api_response("TG-Lion", "getNumber (Buy)", url, text_resp, is_error,
+                                           user=cq.from_user,
+                                           note=f"country={code} · price=₹{inr_price:.2f}")
                     
                     try:
                         data = json.loads(text_resp)
@@ -2157,13 +2199,17 @@ def s2_intl(number) -> str:
     return f"+{digits}" if digits else raw
 
 
-async def s2_request_code(phone_number: str, order_hash: str, active_api: str):
+async def s2_request_code(phone_number: str, order_hash: str, active_api: str, user=None):
     """Ask the Server 2 provider for the latest login code of a number.
 
     Returns ``(code, password)`` — ``code`` is None when no SMS has arrived yet.
     Works for a fresh order *and* for any order opened from History, so the user
     can receive more than one OTP while the session is still active.
+
+    ``user`` is the buyer who tapped the button; it is forwarded to the admin
+    API debug log so every getCode call shows who requested it.
     """
+    debug_note = f"number={s2_intl(phone_number)} · hash={order_hash}"
     code, password = None, "None"
     session = _s2_session()
     if active_api == "tgpva":
@@ -2171,7 +2217,8 @@ async def s2_request_code(phone_number: str, order_hash: str, active_api: str):
         try:
             async with session.get(url, timeout=15) as resp:
                 text_resp = await resp.text()
-                await log_api_response("TGPVA", "getCode (OTP)", url, text_resp)
+                await log_api_response("TGPVA", "getCode (OTP)", url, text_resp,
+                                       user=user, note=debug_note)
                 data = json.loads(text_resp)
                 if data.get("ok") and data["result"]["status"] == "Received":
                     code = str(data["result"]["code"]).strip()
@@ -2185,7 +2232,8 @@ async def s2_request_code(phone_number: str, order_hash: str, active_api: str):
             async with session.get(url, timeout=15) as resp:
                 text_resp = await resp.text()
                 is_error = "ok" not in text_resp.lower() or "code" not in text_resp.lower()
-                await log_api_response("TG-Lion", "getCode (OTP)", url, text_resp, is_error)
+                await log_api_response("TG-Lion", "getCode (OTP)", url, text_resp, is_error,
+                                       user=user, note=debug_note)
                 try:
                     data = json.loads(text_resp)
                     if data.get("status") == "ok" and "code" in data:
@@ -2202,6 +2250,126 @@ async def s2_request_code(phone_number: str, order_hash: str, active_api: str):
         except Exception:
             pass
     return code, password
+
+
+async def s2_send_purchase_log(user_id, number, code, password, *, order_doc=None,
+                               user=None, repeat=False):
+    """Post the Server 2 purchase/OTP log to the sales channel *and* the admin log.
+
+    This used to live inline in two handlers and one of them referenced an
+    undefined ``inr_price``, so a ``NameError`` aborted the whole block and
+    neither the sales channel nor the admin log ever received the purchase.
+    Everything here is therefore defensive: the price comes from the stored
+    order, and any failure is reported to the admin log instead of being
+    swallowed by ``except: pass``.
+
+    ``repeat`` is True when the buyer re-requested a code from History — the
+    public sales channel only gets the first post per order, the admin log gets
+    every code.
+    """
+    buyer = user if user is not None else None
+    if buyer is None:
+        try:
+            buyer = users_col.find_one({"_id": user_id}) or {}
+            buyer = {"_id": user_id, "username": buyer.get("username"),
+                     "full_name": buyer.get("username")}
+        except Exception:
+            buyer = {"_id": user_id}
+
+    doc = order_doc or {}
+    country_name = str(doc.get("country") or "Unknown")
+    price_raw = doc.get("price")
+    price_inr = None
+    if price_raw is not None:
+        try:
+            price_inr = float(price_raw)
+        except (TypeError, ValueError):
+            price_inr = None
+    price_txt = f"₹{price_inr:.2f}" if price_inr is not None else None
+
+    buyer_name = getattr(buyer, "username", None) or (buyer.get("username") if isinstance(buyer, dict) else None)
+    buyer_handle = f"@{escape(str(buyer_name))}" if buyer_name else f"User {user_id}"
+
+    sent_public = sent_admin = False
+    try:
+        already_logged = bool(doc.get("public_logged"))
+    except Exception:
+        already_logged = False
+
+    if not (repeat and already_logged):
+        try:
+            public_text = sales_log.public_card(
+                country=country_name,
+                application="Telegram",
+                number=number,
+                code=code,
+                password=password,
+                server="s2",
+                price=price_txt,
+            )
+            await bot.send_message(
+                SALES,
+                public_text,
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                    InlineKeyboardButton(text="• Buy Now •", url=bot_deep_link("starting")),
+                ]]),
+            )
+            sent_public = True
+        except Exception as exc:
+            logger.error("S2 public sales log failed for %s: %r", number, exc)
+
+    try:
+        admin_text = sales_log.admin_card(
+            country=country_name,
+            application="Telegram",
+            number=number,
+            code=code,
+            password=password,
+            server="s2",
+            price=price_txt,
+            buyer=buyer_handle,
+            user_id=user_id,
+            header="Code Received Again" if repeat else "New Number Purchase Successful",
+        )
+        await bot.send_message(
+            ADMINLOG,
+            admin_text,
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="USER ID", url=f"tg://openmessage?user_id={user_id}"),
+            ]]),
+        )
+        sent_admin = True
+    except Exception as exc:
+        logger.error("S2 admin log failed for %s: %r", number, exc)
+
+    if sent_public or sent_admin:
+        try:
+            orders_col.update_one(
+                {"number": number, "status": "purchased"},
+                {"$set": {"public_logged": already_logged or sent_public,
+                          "code_logged_at": datetime.now(timezone.utc)}},
+            )
+        except Exception:
+            pass
+        return True
+
+    # Nothing reached the channels: tell the admins, otherwise the purchase
+    # stays invisible (which is exactly what used to happen).
+    logger.error("S2 purchase log completely failed for %s (user %s)", number, user_id)
+    try:
+        await bot.send_message(
+            ADMINLOG,
+            "<h2>⚠️ Log Delivery Failed</h2>"
+            f"<blockquote>👤 <b>User:</b> <code>{user_id}</code><br>"
+            f"📞 <b>Number:</b> <code>{escape(str(number))}</code><br>"
+            "The Server 2 purchase log could not be delivered — check the bot log.</blockquote>",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    return False
 
 
 def s2_find_order(order_id, user_id):
@@ -2336,7 +2504,8 @@ async def s2_order_code(cq: CallbackQuery):
     order_hash = str(order.get("hash") or "None")
     api = str(order.get("api") or server_config().get("s2_api", "tgpva"))
     await cq.answer("📩 Requesting OTP…")
-    code, password = await s2_request_code(str(order.get("number") or "").lstrip("+"), order_hash, api)
+    code, password = await s2_request_code(str(order.get("number") or "").lstrip("+"), order_hash, api,
+                                           user=cq.from_user)
     if not code:
         return await cq.answer("💬 No code yet. The session is still open — tap Get Code again in a few seconds.",
                                show_alert=True)
@@ -2344,6 +2513,18 @@ async def s2_order_code(cq: CallbackQuery):
         orders_col.update_one({"_id": order["_id"]}, {"$set": {"last_code": str(code)}})
     except Exception:
         pass
+    # The history flow used to skip logging completely: log every code, and the
+    # sales channel only once per order (repeat=True keeps it out of the public
+    # channel when the order was already posted).
+    await s2_send_purchase_log(
+        cq.from_user.id,
+        str(order.get("number") or "").lstrip("+"),
+        code,
+        password,
+        order_doc=order,
+        user=cq.from_user,
+        repeat=bool(order.get("public_logged")),
+    )
     rows = [
         [InlineKeyboardButton(text="📋 Copy OTP", copy_text=CopyTextButton(text=str(code))),
          InlineKeyboardButton(text="📋 Copy 2FA", copy_text=CopyTextButton(text=str(password)))],
@@ -2387,7 +2568,7 @@ async def srv2_get_otp(cq: CallbackQuery):
 
     settings = server_config()
     active_api = settings.get("s2_api", "tgpva")
-    code, password = await s2_request_code(phone_number, order_hash, active_api)
+    code, password = await s2_request_code(phone_number, order_hash, active_api, user=cq.from_user)
 
     if code:
         kb = InlineKeyboardBuilder()
@@ -2408,41 +2589,20 @@ async def srv2_get_otp(cq: CallbackQuery):
             parse_mode="HTML", reply_markup=kb.as_markup()
         )
         
-        user_id = cq.from_user.id
-        user = users_col.find_one({"_id": user_id}) or {}
-        buyer_name = user.get("username") or f"User {user_id}"
-        balance = user.get("balance", "N/A")
-        order_doc = orders_col.find_one({"number": phone_number, "status": "purchased"})
-        country_name = order_doc.get("country", "Unknown") if order_doc else "Unknown"
-
-        channel_message = sales_log.public_card(
-            country=country_name,
-            application="Telegram",
-            number=phone_number,
-            code=code,
-            password=password,
-            server="s2",
-            price=f"₹{inr_price:.2f}",
+        order_doc = None
+        try:
+            order_doc = orders_col.find_one({"number": phone_number, "status": "purchased"})
+        except Exception:
+            order_doc = None
+        await s2_send_purchase_log(
+            cq.from_user.id,
+            phone_number,
+            code,
+            password,
+            order_doc=order_doc,
+            user=cq.from_user,
+            repeat=bool(order_doc and order_doc.get("public_logged")),
         )
-        buy_button = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=bot_deep_link("starting"))]])
-        try: await bot.send_message(SALES, channel_message, parse_mode="HTML", reply_markup=buy_button)
-        except Exception: pass
-
-        admin_message = sales_log.admin_card(
-            country=country_name,
-            application="Telegram",
-            number=phone_number,
-            code=code,
-            password=password,
-            server="s2",
-            price=f"₹{inr_price:.2f}",
-            buyer=f"@{escape(str(buyer_name))}",
-            user_id=user_id,
-            balance=f"₹{balance}",
-        )
-        userbutton = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="USER ID", url=f"tg://openmessage?user_id={user_id}")]])
-        try: await bot.send_message(ADMINLOG, admin_message, parse_mode="HTML", reply_markup=userbutton)
-        except Exception: pass
 
     else:
         await cq.answer("💬 No code received yet. Try pressing 'Get Code' again after 5 seconds.", show_alert=True)
@@ -2462,7 +2622,8 @@ async def srv2_logout_device(cq: CallbackQuery):
                 
                 # Admin Log tak ki tumhe pata chale API kya bol rahi hai
                 is_error = '"ok":true' not in text_resp.replace(" ", "")
-                await log_api_response("TGPVA", "getLogout (Logout Device)", url, text_resp, is_error)
+                await log_api_response("TGPVA", "getLogout (Logout Device)", url, text_resp, is_error,
+                                       user=cq.from_user, note=f"number={s2_intl(phone_number)}")
                 
                 data = json.loads(text_resp)
                 if data.get("ok"):
