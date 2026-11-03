@@ -9,9 +9,10 @@ import requests
 
 from config import (
     UPI_API_KEY, UPI_API_URL,
-    FAMPAY_API_KEY, FAMPAY_VERIFY_API_URL,
+    FAMPAY_VERIFY_API_URL,
     BINANCE_API_KEY, BINANCE_SECRET,
 )
+import fampay_settings
 
 try:
     import config as _config
@@ -62,7 +63,7 @@ def verify_upi_invoice(order_id: str):
 
 
 # ================= FamPay (UTR / transaction-ID verification) =================
-def verify_fampay_invoice(reference: str):
+def verify_fampay_invoice(reference: str, api_key: str | None = None):
     """Verify a user-submitted FamPay UTR or transaction ID.
 
     Numeric references are sent as ``utr``; alphanumeric references are sent
@@ -79,12 +80,20 @@ def verify_fampay_invoice(reference: str):
             "message": "Invalid UTR or transaction ID",
         }
 
-    if not FAMPAY_API_KEY:
-        # config.py ships a working default key, so this can only happen when an
-        # operator overrides it with an empty env value. Never tell the buyer that
-        # the integration is misconfigured - report it as a temporary outage and
-        # keep the detail in the logs for the admin.
-        logger.error("FamPay API key is missing (empty override)")
+    # The key comes from the admin panel (fampay_settings) unless the caller
+    # passed one explicitly. Nothing is hard-coded any more.
+    if api_key is None:
+        try:
+            api_key, _source = fampay_settings.resolve_api_key()
+        except Exception:  # pragma: no cover - never break a purchase here
+            api_key = ""
+    api_key = str(api_key or "").strip()
+
+    if not api_key:
+        # No key set in the admin panel and no env fallback. Never tell the
+        # buyer that the integration is misconfigured - report a temporary
+        # outage and keep the detail in the logs for the admin.
+        logger.error("FamPay API key is not set (admin panel / env)")
         return {
             "success": False,
             "received": False,
@@ -95,7 +104,7 @@ def verify_fampay_invoice(reference: str):
 
     id_field = "utr" if reference.isdigit() else "transaction_id"
     headers = {
-        "Authorization": f"Bearer {FAMPAY_API_KEY}",
+        "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "Accept": "application/json",
     }

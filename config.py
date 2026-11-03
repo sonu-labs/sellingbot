@@ -64,14 +64,12 @@ UPI_API_KEY = _getenv("UPI_API_KEY")
 UPI_API_URL = _getenv("UPI_API_URL", "https://bot.jackdev.tech/paymentlinkbot/api.php")
 # FamPay (INR UTR / transaction verification).
 #
-# Owner decision: these are hard-coded defaults on purpose - the FamPay
-# endpoint only verifies that a UTR/transaction was received (no money can be
-# moved with the key), and every deployment must work without extra env setup.
-# An env value still wins when it is set, so a rotation needs no code change.
+# The API key is NOT kept in code any more: an admin sets it from
+# Admin -> Payment Settings -> FamPay API Key and it is stored in MongoDB
+# (see fampay_settings.py). FAMPAY_API_KEY stays only as an optional env
+# fallback for an old deployment; with neither set the panel shows "Not set".
 FAMPAY_UPI = _getenv("FAMPAY_UPI", "swatireceiver@fam")
-FAMPAY_API_KEY = _getenv(
-    "FAMPAY_API_KEY", "fw_live_csJHP4S9sL7kd5bpRQJSL00f_MSwidAgw38yQwTdDzw"
-)
+FAMPAY_API_KEY = _getenv("FAMPAY_API_KEY")
 FAMPAY_VERIFY_API_URL = _getenv(
     "FAMPAY_VERIFY_API_URL", "https://fampay.rulebreaker.cc/api/v1/payment/verify"
 )

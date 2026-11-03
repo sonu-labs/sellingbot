@@ -321,6 +321,32 @@ async def main():
     assert converted == ["1", "• 2 •", "3"], converted
     print("PAGE MARKER OK", converted)
 
+    # 11. FamPay API key lives only in the admin panel: set → masked → clear.
+    import fampay_settings
+
+    fampay_settings.invalidate()
+    pset = await invoke_callback("pset_fampay_key")
+    assert pset.message.answers, "no FamPay key prompt"
+    assert "FamPay API Key" in pset.message.answers[-1].text
+    saved_key = await invoke_message("panel-fampay-key-123456", handler_name="admin_fampay_key")
+    assert saved_key.answers, "no FamPay key confirmation"
+    stored = fampay_settings.get_settings(bot_module.settings_col, use_cache=False)
+    assert stored.get("api_key") == "panel-fampay-key-123456", stored
+    masked, source_label, is_set = fampay_settings.status(bot_module.settings_col)
+    assert is_set and source_label == "panel" and masked.endswith("3456"), (masked, source_label)
+    assert "panel-fampay" not in masked
+    print("FAMPAY SET OK", masked, source_label)
+
+    cleared = await invoke_callback("pset_fampay_key_clear")
+    assert cleared.toasts, "no FamPay clear confirmation"
+    assert not fampay_settings.status(bot_module.settings_col)[2]
+    print("FAMPAY CLEAR OK")
+
+    # 12. FamPay cannot be activated as the INR gateway with no key set.
+    blocked_gw = await invoke_callback("pset_inr:fampay")
+    assert blocked_gw.toasts and "api key" in (blocked_gw.toasts[0][0] or "").lower(), blocked_gw.toasts
+    print("FAMPAY GUARD OK")
+
     print("PANEL OK")
 
 

@@ -104,6 +104,7 @@ from i18n import LANGUAGES, CURRENCIES, tr, format_balance, language_name
 from perf_cache import cached_db
 from command_screens import open_screen, OPENING_SERVICE
 import sales_log
+import fampay_settings
 
 # ================= MongoDB Setup =================
 # PyMongo is synchronous: every read blocks the whole event loop (and every
@@ -131,6 +132,10 @@ numbers_col = db["numbers"]
 crypto_col = db["crypto_invoices"]
 withdrawals_col = db["withdrawals"]
 settings_col = db["settings"]
+
+# The FamPay API key is admin-panel managed (Admin -> Payment Settings); the
+# shared settings collection is bound here so every caller resolves one value.
+fampay_settings.bind(settings_col)
 store_col = db["store_products"]
 s3_catalog = db["server3_catalog"]
 
