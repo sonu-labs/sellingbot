@@ -352,7 +352,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
 
         if settings.get("active_inr_gateway"):
             kb.button(
-                text="💳 Instant UPI / QR (Auto)",
+                text="💳 Instant UPI (Auto)",
                 callback_data="recharge_upi_auto",
                 icon_custom_emoji_id=UPI_EMOJI_ID,
             )
@@ -365,10 +365,10 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             )
             available += 1
         if settings.get("binance_enabled", True):
-            kb.button(text="🅱️ Binance Pay (Auto Verify)", callback_data="recharge_binance")
+            kb.button(text="🅱️ Binance Pay (Auto)", callback_data="recharge_binance")
             available += 1
         if settings.get("crypto_enabled", True):
-            kb.button(text="🪙 Crypto & USDT (Auto Verify)", callback_data="recharge_crypto")
+            kb.button(text="🪙 Crypto & USDT (Auto)", callback_data="recharge_crypto")
             available += 1
         if settings.get("cwallet_manual_enabled", True):
             kb.button(text="🧾 Cwallet ID (Manual Approval)", callback_data="recharge_cwallet_manual")
@@ -449,7 +449,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             kb.button(text="💵 USDT — Direct Network (Auto)", callback_data="recharge_usdt")
             available += 1
         if settings.get("crypto_enabled", True):
-            kb.button(text="🌐 All Crypto Coins — OxaPay (Auto)", callback_data="recharge_oxapay")
+            kb.button(text="🌐 All Crypto Coins — (Auto)", callback_data="recharge_oxapay")
             available += 1
         kb.button(text="⬅️ Back to Deposit Menu", callback_data="recharge")
         kb.adjust(1)
