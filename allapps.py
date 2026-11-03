@@ -981,7 +981,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 f"💰 <b>Set {label} profit percentage</b>\n\n"
                 "Send only the percentage number, for example <code>75</code> for 75%.\n"
                 "Allowed range: <code>0</code>–<code>1000</code>.",
-                InlineKeyboardMarkup(inline_keyboard=[[btn("✖️ Cancel", "s3_adm_pricing", style="danger")]])
+                InlineKeyboardMarkup(inline_keyboard=[[btn("❌ Cancel", "s3_adm_pricing", style="danger")]])
             )
 
         c = cfg()
@@ -1675,7 +1675,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             call,
             "<h2>🔎 Search App</h2>"
             "<blockquote>Send the app name (e.g. <code>Telegram</code>, <code>WhatsApp</code>, <code>Google</code>, <code>Netflix</code>).</blockquote>",
-            InlineKeyboardMarkup(inline_keyboard=[[btn("✖️ Cancel", "s3_user_root")]]),
+            InlineKeyboardMarkup(inline_keyboard=[[btn("❌ Cancel", "s3_user_root")]]),
         )
 
     @dp.message(StateFilter(Server3UserState.waiting_service_search), F.text)
@@ -1688,7 +1688,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             pass
         cat = await client.services()
         results = search_services(cat, q)
-        cancel_row = [btn("✖️ Cancel", "s3_user_root")]
+        cancel_row = [btn("❌ Cancel", "s3_user_root")]
         if not results:
             text = (
                 "<h2>🔎 No Match Found</h2>"
@@ -1887,7 +1887,7 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             call,
             "<h2>🔎 Search Country</h2>"
             "<blockquote>Send a country name (e.g. <code>India</code>, <code>USA</code>, <code>Brazil</code>).</blockquote>",
-            InlineKeyboardMarkup(inline_keyboard=[[btn("✖️ Cancel", f"s3s:{sid}:0")]]),
+            InlineKeyboardMarkup(inline_keyboard=[[btn("❌ Cancel", f"s3s:{sid}:0")]]),
         )
 
     @dp.message(StateFilter(Server3UserState.waiting_country_search), F.text)

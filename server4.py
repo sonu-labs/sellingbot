@@ -986,7 +986,7 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 f"💰 <b>Set {label} profit percentage</b>\n\n"
                 "Send only the percentage number, for example <code>75</code> for 75%.\n"
                 "Allowed range: <code>0</code>–<code>1000</code>.",
-                InlineKeyboardMarkup(inline_keyboard=[[btn("✖️ Cancel", "s4_adm_pricing", style="danger")]])
+                InlineKeyboardMarkup(inline_keyboard=[[btn("❌ Cancel", "s4_adm_pricing", style="danger")]])
             )
 
         c = cfg()
@@ -1651,7 +1651,7 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             call,
             "<h2>🔎 Search App</h2>"
             "<blockquote>Send the app name (e.g. <code>Netflix</code>, <code>OpenAI</code>, <code>Discord</code>).</blockquote>",
-            InlineKeyboardMarkup(inline_keyboard=[[btn("✖️ Cancel", "s4_user_root", style="danger")]]),
+            InlineKeyboardMarkup(inline_keyboard=[[btn("❌ Cancel", "s4_user_root", style="danger")]]),
         )
 
     @dp.message(StateFilter(Server4UserState.waiting_service_search), F.text)
@@ -1664,7 +1664,7 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             pass
         cat = await client.services()
         results = search_services(cat, q)
-        cancel_row = [btn("✖️ Cancel", "s4_user_root", style="danger")]
+        cancel_row = [btn("❌ Cancel", "s4_user_root", style="danger")]
         if not results:
             text = (
                 "<h2>🔎 Search App</h2>"
@@ -1856,7 +1856,7 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             call,
             "<h2>🔎 Search Country</h2>"
             "<blockquote>Send a country name (e.g. <code>India</code>, <code>United States</code>, <code>Brazil</code>).</blockquote>",
-            InlineKeyboardMarkup(inline_keyboard=[[btn("✖️ Cancel", f"s4s:{sid}:0", style="danger")]]),
+            InlineKeyboardMarkup(inline_keyboard=[[btn("❌ Cancel", f"s4s:{sid}:0", style="danger")]]),
         )
 
     @dp.message(StateFilter(Server4UserState.waiting_country_search), F.text)

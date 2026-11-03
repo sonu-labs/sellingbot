@@ -975,7 +975,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
         )
         kb = InlineKeyboardBuilder()
         kb.row(InlineKeyboardButton(text="✅ Accept & Reserve", callback_data=f"s3_final_buy:{str(item['_id'])}"))
-        kb.row(InlineKeyboardButton(text="🔙 Cancel", callback_data=f"s3_user_ops:{item['category']}:{item['country_code']}"))
+        kb.row(InlineKeyboardButton(text="❌ Cancel", callback_data=f"s3_user_ops:{item['category']}:{item['country_code']}"))
         await cq.answer()
         await cq.message.edit_text(text, parse_mode="HTML", reply_markup=kb.as_markup())
     async def process_s3_refund(user_id, order_id, item_id):
@@ -1478,7 +1478,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             
             kb = InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="✅ I Agree & Continue", callback_data="s3tg_accept_tc")],
-                [InlineKeyboardButton(text="🔙 Cancel", callback_data="buy")]
+                [InlineKeyboardButton(text="❌ Cancel", callback_data="buy")]
             ])
             return await cq.message.edit_text(text, parse_mode="HTML", reply_markup=kb)
 

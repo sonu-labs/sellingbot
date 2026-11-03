@@ -5241,7 +5241,7 @@ async def cmd_redeem_list(msg: Message):
 async def callback_user_redeem(cq: CallbackQuery, state: FSMContext):
     await cq.answer()
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬅️ Cancel", callback_data="more_menu")]
+        [InlineKeyboardButton(text="❌ Cancel", callback_data="more_menu")]
     ])
     await cq.message.edit_text(
         "<h2>🎟️ Redeem Promo Code</h2>"
@@ -5255,7 +5255,7 @@ async def callback_user_redeem(cq: CallbackQuery, state: FSMContext):
 @dp.message(F.text == "/redeem")
 async def command_user_redeem(message: Message, state: FSMContext):
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬅️ Cancel", callback_data="back_main")]
+        [InlineKeyboardButton(text="❌ Cancel", callback_data="back_main")]
     ])
     await message.answer(
         "<h2>🎟️ Redeem Promo Code</h2>"
@@ -5721,7 +5721,7 @@ async def s2_key_set(cq: CallbackQuery, state: FSMContext):
         "It will be masked in the panel and never written to logs.</blockquote>",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✖️ Cancel", callback_data="s2keys_home"),
+            InlineKeyboardButton(text="❌ Cancel", callback_data="s2keys_home"),
         ]]),
     )
 
@@ -5987,7 +5987,7 @@ async def transfer_balance_start(cq: CallbackQuery, state: FSMContext):
     kb = InlineKeyboardBuilder()
     kb.row(
         InlineKeyboardButton(
-            text="⬅️ Cancel",
+            text="❌ Cancel",
             callback_data="more_menu"
         )
     )
@@ -6664,7 +6664,7 @@ async def admin_open_section(cq: CallbackQuery, state: FSMContext):
     if section == "broadcast":
         await state.set_state(AdminInteractive.waiting_broadcast)
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="⬅️ Cancel", callback_data="admin_refresh")]
+            [InlineKeyboardButton(text="❌ Cancel", callback_data="admin_refresh")]
         ])
         await cq.message.edit_text(
             "<h2>📣 Broadcast</h2>"

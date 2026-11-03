@@ -729,7 +729,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
                 f"Rate: ₹{e['rate']:g}/USD\n\n"
                 "Send the new markup percentage (e.g. <code>25</code>). "
                 "Must be a finite number ≥ 0. Outstanding quotes will be invalidated.",
-                reply_markup=kb([[btn("✖️ Cancel", "otpa:settings")]]))
+                reply_markup=kb([[btn("❌ Cancel", "otpa:settings")]]))
             await state.update_data(prompt_id=prompt.message_id)
             await state.set_state(OtpAdminStates.waiting_markup)
             return
@@ -746,7 +746,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
                 "Your message will be deleted immediately and the key is only ever "
                 "shown masked. It will be validated against the provider before saving "
                 "whenever possible.",
-                reply_markup=kb([[btn("✖️ Cancel", "otpa:key")]]))
+                reply_markup=kb([[btn("❌ Cancel", "otpa:key")]]))
             await state.update_data(prompt_id=prompt.message_id)
             await state.set_state(OtpAdminStates.waiting_api_key)
             return
@@ -823,7 +823,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
                 f"Order <code>{parts[2]}</code> · ₹{float(order.get('price', 0)):.2f}\n"
                 "First verify in the provider account that <b>no paid activation exists</b> "
                 "for this order. Then send the reconciliation reason (stored in the audit trail).",
-                reply_markup=kb([[btn("✖️ Cancel", f"otpa:ord:{parts[2]}:a:0")]]))
+                reply_markup=kb([[btn("❌ Cancel", f"otpa:ord:{parts[2]}:a:0")]]))
             await state.update_data(prompt_id=prompt.message_id, pending="manual_refund", order_id=parts[2])
             await state.set_state(OtpAdminStates.waiting_reason)
             return
@@ -834,7 +834,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
             prompt = await msg.answer(
                 "📝 <b>Add Admin Note</b>\n\nSend the note text. It is stored on the order "
                 "and in the audit trail (never include OTPs, numbers or keys).",
-                reply_markup=kb([[btn("✖️ Cancel", f"otpa:ord:{parts[2]}:a:0")]]))
+                reply_markup=kb([[btn("❌ Cancel", f"otpa:ord:{parts[2]}:a:0")]]))
             await state.update_data(prompt_id=prompt.message_id, pending="note", order_id=parts[2])
             await state.set_state(OtpAdminStates.waiting_reason)
             return
@@ -847,7 +847,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
                 "Find the activation for this purchase in the provider account, then send:\n"
                 "<code>activation_id</code> on line 1\n<code>phone_number</code> on line 2 (optional)\n\n"
                 "The activation is verified with the provider before the order is updated.",
-                reply_markup=kb([[btn("✖️ Cancel", f"otpa:ord:{parts[2]}:a:0")]]))
+                reply_markup=kb([[btn("❌ Cancel", f"otpa:ord:{parts[2]}:a:0")]]))
             await state.update_data(prompt_id=prompt.message_id, order_id=parts[2])
             await state.set_state(OtpAdminStates.waiting_activation)
             return
@@ -1001,7 +1001,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
         except ValueError as exc:
             prompt = await message.answer(
                 f"❌ {escape(str(exc))}\nSend the API key again, or cancel.",
-                reply_markup=kb([[btn("✖️ Cancel", "otpa:key")]]))
+                reply_markup=kb([[btn("❌ Cancel", "otpa:key")]]))
             await state.update_data(prompt_id=prompt.message_id)
             return
         admin_id = message.from_user.id
@@ -1018,7 +1018,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
                 prompt = await message.answer(
                     f"❌ <b>Key not saved:</b> {escape(friendly_provider_error(exc))}\n"
                     "Send a different key, or cancel.",
-                    reply_markup=kb([[btn("✖️ Cancel", "otpa:key")]]))
+                    reply_markup=kb([[btn("❌ Cancel", "otpa:key")]]))
                 await state.update_data(prompt_id=prompt.message_id)
                 return
             # Network/other failures: save as explicitly requested, but say
@@ -1045,7 +1045,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
         except ValueError as exc:
             prompt = await message.answer(
                 f"❌ {escape(str(exc))}\nSend the markup again, or cancel.",
-                reply_markup=kb([[btn("✖️ Cancel", "otpa:settings")]]))
+                reply_markup=kb([[btn("❌ Cancel", "otpa:settings")]]))
             await state.update_data(prompt_id=prompt.message_id)
             return
         cfg.set_markup(settings_col, value, message.from_user.id)
@@ -1064,7 +1064,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
         if not reason or not pending or not order_id:
             prompt = await message.answer(
                 "❌ A short reason is required. Send it as text, or cancel.",
-                reply_markup=kb([[btn("✖️ Cancel", f"otpa:ord:{order_id}:a:0")]]))
+                reply_markup=kb([[btn("❌ Cancel", f"otpa:ord:{order_id}:a:0")]]))
             await state.update_data(prompt_id=prompt.message_id)
             return
         admin_id = message.from_user.id
@@ -1103,7 +1103,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
         if not lines or not order_id:
             prompt = await message.answer(
                 "❌ Send the activation ID on line 1 (phone number on line 2, optional), or cancel.",
-                reply_markup=kb([[btn("✖️ Cancel", f"otpa:ord:{order_id}:a:0")]]))
+                reply_markup=kb([[btn("❌ Cancel", f"otpa:ord:{order_id}:a:0")]]))
             await state.update_data(prompt_id=prompt.message_id)
             return
         activation_id = lines[0][:64]

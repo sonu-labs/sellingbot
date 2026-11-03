@@ -1567,7 +1567,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         await state.update_data(panel_name=panel_name, panel_url=api_url)
         await state.set_state(SMMAdmin.waiting_panel_key)
         kb = InlineKeyboardBuilder()
-        kb.row(InlineKeyboardButton(text="🔙 Cancel", callback_data="smma_back"))
+        kb.row(InlineKeyboardButton(text="❌ Cancel", callback_data="smma_back"))
         await edit_html(
             target,
             f"<h2>🔑 API key · {h(panel_name)}</h2>"
@@ -1773,7 +1773,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         await state.update_data(edit_panel_id=pid)
         await state.set_state(SMMAdmin.waiting_panel_update_key)
         cancel_kb = InlineKeyboardBuilder()
-        cancel_kb.button(text="🔙 Cancel", callback_data=f"smma_panel:{pid}")
+        cancel_kb.button(text="❌ Cancel", callback_data=f"smma_panel:{pid}")
         await edit_html(
             cq.message,
             f"<h2>🔑 Update API Key · {h(panel['name'])}</h2>"
@@ -2220,7 +2220,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         await state.update_data(edit_service_id=sid)
         await state.set_state(SMMAdmin.waiting_edit_description)
         kb = InlineKeyboardBuilder()
-        kb.button(text="🔙 Cancel", callback_data=f"smma_svc:{sid}")
+        kb.button(text="❌ Cancel", callback_data=f"smma_svc:{sid}")
         current = provider_description_block(svc) or card("No description is set for this service.")
         await edit_html(
             cq.message,

@@ -59,6 +59,9 @@ UPI_EMOJI_ID = "6152069549442208798"
 # Pagination arrows (Next / Previous) requested by owner
 NEXT_ARROW_EMOJI_ID = "5807453545548487345"
 PREV_ARROW_EMOJI_ID = "5877629862306385808"
+# One single Close / Cancel icon for the whole bot (owner supplied). Every
+# ❌ / ✖️ / 🚫 close-cancel marker resolves to this ID.
+CANCEL_EMOJI_ID = "5240241223632954241"
 
 # One global money rate for the whole bot: $1 = ₹100.
 # Every USD/USDT -> INR conversion (prices, balances, display currency)
@@ -160,6 +163,11 @@ _OWNER_CUSTOM_EMOJI_IDS: dict[str, str] = {
     "🟡": "5915735340437474837",   # Yellow status dot
     "📘": API_DOCS_EMOJI_ID,       # API Docs icon
     "📚": API_DOCS_EMOJI_ID,
+    # Close / Cancel buttons and markers: one owner-supplied Premium icon
+    # everywhere instead of the pack default.
+    "❌": CANCEL_EMOJI_ID,
+    "✖️": CANCEL_EMOJI_ID,
+    "✖": CANCEL_EMOJI_ID,
     "✈️": BOT_BRAND_EMOJI_ID,      # Bot main brand emoji
     "✈": BOT_BRAND_EMOJI_ID,
     "▶️": NEXT_ARROW_EMOJI_ID,     # Next page
