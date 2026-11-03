@@ -62,8 +62,16 @@ MIN_BALANCE_REQUIRED = float(_getenv("MIN_BALANCE_REQUIRED", "0"))
 
 UPI_API_KEY = _getenv("UPI_API_KEY")
 UPI_API_URL = _getenv("UPI_API_URL", "https://bot.jackdev.tech/paymentlinkbot/api.php")
-FAMPAY_UPI = _getenv("FAMPAY_UPI")
-FAMPAY_API_KEY = _getenv("FAMPAY_API_KEY")
+# FamPay (INR UTR / transaction verification).
+#
+# Owner decision: these are hard-coded defaults on purpose - the FamPay
+# endpoint only verifies that a UTR/transaction was received (no money can be
+# moved with the key), and every deployment must work without extra env setup.
+# An env value still wins when it is set, so a rotation needs no code change.
+FAMPAY_UPI = _getenv("FAMPAY_UPI", "swatireceiver@fam")
+FAMPAY_API_KEY = _getenv(
+    "FAMPAY_API_KEY", "fw_live_csJHP4S9sL7kd5bpRQJSL00f_MSwidAgw38yQwTdDzw"
+)
 FAMPAY_VERIFY_API_URL = _getenv(
     "FAMPAY_VERIFY_API_URL", "https://fampay.rulebreaker.cc/api/v1/payment/verify"
 )

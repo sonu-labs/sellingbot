@@ -98,12 +98,12 @@ import server2_settings
 from branding import (
     bot_deep_link,
     get_bot_username,
-    log_footer,
     resolve_bot_username,
 )
 from i18n import LANGUAGES, CURRENCIES, tr, format_balance, language_name
 from perf_cache import cached_db
 from command_screens import open_screen, OPENING_SERVICE
+import sales_log
 
 # ================= MongoDB Setup =================
 # PyMongo is synchronous: every read blocks the whole event loop (and every
@@ -666,22 +666,18 @@ async def otp_listener(number_doc, user_id, message_id):
             price = number_doc.get("price", "N/A")
             number = str(number_doc.get("number", "Unknown"))
 
-            if number != "Unknown":
-                if not number.startswith("+"):
-                    number = f"+{number}"
-                masked_number = number[:6] + "•••••"
-            else:
-                masked_number = "Hidden"
+            if number != "Unknown" and not number.startswith("+"):
+                number = f"+{number}"
 
-            channel_message = (
-                f"<h2>✅ New Number Purchase Successful</h2>"
-                f"➖ <b><u>Country:</u></b> {country}\n"
-                f"➖ <b><u>Application:</u> Теlegгам 🍷</b>\n\n"
-                f"➕ <b>Number: {masked_number} 📞</b>\n"
-                f"➕ <b>OTP:</b> <span class='tg-spoiler'>{code}</span> 💬\n"
-                f"➕ <b>Server:</b> (1) 🥂\n"
-                f"➕ <b>Password:</b> <span class='tg-spoiler'>{password_text}</span> 🔐\n\n"
-            ) + log_footer()
+            channel_message = sales_log.public_card(
+                country=country,
+                application="Telegram",
+                number=number if number != "Unknown" else None,
+                code=code,
+                password=password_text,
+                server="s1",
+                price=f"₹{price}" if price not in (None, "N/A") else None,
+            )
 
             buy_button = InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -701,15 +697,17 @@ async def otp_listener(number_doc, user_id, message_id):
                 reply_markup=buy_button
             )
 
-            admin_message = (
-                f"<h2>📢 New Purchase Alert</h2>"
-                f"<b>• Application:</b> Telegram\n"
-                f"<b>• Country:</b> {country}\n"
-                f"<b>• Number:</b> {number}\n"
-                f"<b>• OTP:</b> <code>{code}</code>\n"
-                f"➖ <b>Password:</b> <span class='tg-spoiler'>{password_text}</span> 🔐\n\n"
-                f"<b>👤 User:</b> @{buyer_name} (<code>{user_id}</code>)\n"
-                f"<b>💰 Balance:</b> ₹{balance}"
+            admin_message = sales_log.admin_card(
+                country=country,
+                application="Telegram",
+                number=number if number != "Unknown" else None,
+                code=code,
+                password=password_text,
+                server="s1",
+                price=f"₹{price}" if price not in (None, "N/A") else None,
+                buyer=f"@{escape(str(buyer_name))}",
+                user_id=user_id,
+                balance=f"₹{balance}",
             )
             userbutton = InlineKeyboardMarkup(
                 inline_keyboard=[
@@ -2410,30 +2408,31 @@ async def srv2_get_otp(cq: CallbackQuery):
         balance = user.get("balance", "N/A")
         order_doc = orders_col.find_one({"number": phone_number, "status": "purchased"})
         country_name = order_doc.get("country", "Unknown") if order_doc else "Unknown"
-        masked_number = str(phone_number)[:6] + "•••••" if phone_number else "Hidden"
 
-        channel_message = (
-            f"<h2>✅ New Number Purchase Successful</h2>"
-            f"➖ <b><u>Country:</u></b> {country_name}\n"
-            f"➖ <b><u>Application:</u> Теlegгам 🍷</b>\n\n"
-            f"➕ <b>Number: {masked_number} 📞</b>\n"
-            f"➕ <b>Code</b> <span class='tg-spoiler'>{code}</span> 💬\n"
-            f"➕ <b>Server:</b> (2) 🥂\n"
-            f"➕ <b>Password:</b> <span class='tg-spoiler'>{password}</span> 🔐\n\n"
-        ) + log_footer()
+        channel_message = sales_log.public_card(
+            country=country_name,
+            application="Telegram",
+            number=phone_number,
+            code=code,
+            password=password,
+            server="s2",
+            price=f"₹{inr_price:.2f}",
+        )
         buy_button = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=bot_deep_link("starting"))]])
         try: await bot.send_message(SALES, channel_message, parse_mode="HTML", reply_markup=buy_button)
         except Exception: pass
 
-        admin_message = (
-            f"<h2>📢 New Purchase Alert</h2>"
-            f"<b>• Application:</b> Telegram\n"
-            f"<b>• Country:</b> {country_name}\n"
-            f"<b>• Number:</b> {phone_number}\n"
-            f"<b>• OTP:</b> <code>{code}</code>\n"
-            f"➖ <b>Password:</b> <span class='tg-spoiler'>{password}</span> 🔐\n\n"
-            f"<b>👤 User:</b> @{buyer_name} (<code>{user_id}</code>)\n"
-            f"<b>💰 Balance:</b> ₹{balance}"
+        admin_message = sales_log.admin_card(
+            country=country_name,
+            application="Telegram",
+            number=phone_number,
+            code=code,
+            password=password,
+            server="s2",
+            price=f"₹{inr_price:.2f}",
+            buyer=f"@{escape(str(buyer_name))}",
+            user_id=user_id,
+            balance=f"₹{balance}",
         )
         userbutton = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="USER ID", url=f"tg://openmessage?user_id={user_id}")]])
         try: await bot.send_message(ADMINLOG, admin_message, parse_mode="HTML", reply_markup=userbutton)
@@ -4094,24 +4093,23 @@ async def execute_buy_product(cq: CallbackQuery):
     # Logs Setup
     masked_user_id = str(user_id)[:4] + "****"
     
-    # 3. Public Channel Log (Masked ID)
-    public_log = (
-        f"<h2>✅ New Store Purchase</h2>"
-        f"🛒 <b>Product:</b> {product['name']}\n"
-        f"👤 <b>Buyer ID:</b> <code>{masked_user_id}</code>\n"
-        f"💰 <b>Price:</b> ₹{price}\n\n"
-    ) + log_footer()
-    
-    # 4. Private Admin Log (Full Details)
-    admin_log = (
-        f"<h2>📢 STORE SALE ALERT</h2>"
-        f"🛒 <b>Product:</b> {product['name']}\n"
-        f"📦 <b>Category:</b> {product.get('category', 'N/A')}\n"
-        f"💰 <b>Price Paid:</b> ₹{price}\n\n"
-        f"👤 <b>User ID:</b> <code>{user_id}</code>\n"
-        f"🗣️ <b>Username:</b> @{cq.from_user.username or 'N/A'}\n"
-        f"💵 <b>User Balance Left:</b> ₹{new_balance:.2f}\n"
-        f"⏱️ <b>Auto-Delete Set:</b> {del_time} mins\n"
+    # 3. Public Channel Log (same shared card style as the number purchases)
+    public_log = sales_log.public_card(
+        header="New Store Purchase",
+        application=product["name"],
+        user_id=masked_user_id,
+        price=f"₹{price}",
+    )
+
+    # 4. Private Admin Log (Full Details — identical layout, more rows)
+    admin_log = sales_log.admin_card(
+        header="New Store Purchase",
+        application=product["name"],
+        route=product.get("category", "N/A"),
+        user_id=user_id,
+        buyer=f"@{cq.from_user.username or 'N/A'}",
+        balance=f"₹{new_balance:.2f}",
+        price=f"₹{price}",
     )
     
     try:
@@ -5243,7 +5241,7 @@ async def cmd_redeem_list(msg: Message):
 async def callback_user_redeem(cq: CallbackQuery, state: FSMContext):
     await cq.answer()
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬅️ Cancel", callback_data="more_menu")]
+        [InlineKeyboardButton(text="❌ Cancel", callback_data="more_menu")]
     ])
     await cq.message.edit_text(
         "<h2>🎟️ Redeem Promo Code</h2>"
@@ -5257,7 +5255,7 @@ async def callback_user_redeem(cq: CallbackQuery, state: FSMContext):
 @dp.message(F.text == "/redeem")
 async def command_user_redeem(message: Message, state: FSMContext):
     kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="⬅️ Cancel", callback_data="back_main")]
+        [InlineKeyboardButton(text="❌ Cancel", callback_data="back_main")]
     ])
     await message.answer(
         "<h2>🎟️ Redeem Promo Code</h2>"
@@ -5723,7 +5721,7 @@ async def s2_key_set(cq: CallbackQuery, state: FSMContext):
         "It will be masked in the panel and never written to logs.</blockquote>",
         parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✖️ Cancel", callback_data="s2keys_home"),
+            InlineKeyboardButton(text="❌ Cancel", callback_data="s2keys_home"),
         ]]),
     )
 
@@ -5989,7 +5987,7 @@ async def transfer_balance_start(cq: CallbackQuery, state: FSMContext):
     kb = InlineKeyboardBuilder()
     kb.row(
         InlineKeyboardButton(
-            text="⬅️ Cancel",
+            text="❌ Cancel",
             callback_data="more_menu"
         )
     )
@@ -6666,7 +6664,7 @@ async def admin_open_section(cq: CallbackQuery, state: FSMContext):
     if section == "broadcast":
         await state.set_state(AdminInteractive.waiting_broadcast)
         kb = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="⬅️ Cancel", callback_data="admin_refresh")]
+            [InlineKeyboardButton(text="❌ Cancel", callback_data="admin_refresh")]
         ])
         await cq.message.edit_text(
             "<h2>📣 Broadcast</h2>"

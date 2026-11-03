@@ -558,7 +558,14 @@ class AllAppsAndServer4FlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("884422" in e["text"] for e in self.bot.edits))
         # Verify standardized purchase logs in both public sales & admin log channels
         self.assertGreaterEqual(len(self.bot.sent), 2)
-        self.assertTrue(all("New Virtual Number Purchased" in s["text"] for s in self.bot.sent[-2:]))
+        log_posts = [s["text"] for s in self.bot.sent[-2:]]
+        self.assertTrue(all("New Number Purchase Successful" in text for text in log_posts), log_posts)
+        # same shared card everywhere: Code (never "OTP"), the owner tick, the footer
+        for text in log_posts:
+            self.assertNotIn("OTP", text)
+            self.assertIn("4913490501279154993", text)
+            self.assertIn("Code", text)
+            self.assertIn("Application:", text)
 
     async def test_allapps_no_stock_refunds_user_100_percent(self):
         self.s3_state["get_number_reply"] = "NO_NUMBERS"
@@ -756,16 +763,18 @@ class RestrictedFlagsAndRichTransportTests(unittest.IsolatedAsyncioTestCase):
         prov_src = (root / "provider.py").read_text(encoding="utf-8")
         self.assertNotRegex(prov_src, r'os\.getenv\(\s*"TEMPORASMS_API_KEY"\s*,\s*"[A-Za-z0-9]{16,}"')
 
-        # Virtual-number modules use "New Virtual Number Purchased"; Server 1/2/3 keep their original log text with <h2> Rich header
-        for mod_name in ("allapps.py", "server4.py"):
+        # Every purchase log is rendered by the one shared card in sales_log.py
+        for mod_name in ("bot.py", "server3.py", "allapps.py", "server4.py", "smm.py"):
             src = (root / mod_name).read_text(encoding="utf-8")
-            self.assertIn("<h2>✅ New Virtual Number Purchased</h2>", src, mod_name)
+            self.assertIn("sales_log", src, mod_name)
+            self.assertNotIn("New Virtual Number Purchased", src, mod_name)
+            self.assertNotIn("📢 New Purchase Alert", src, mod_name)
         bot_src = (root / "bot.py").read_text(encoding="utf-8")
-        self.assertIn("<h2>✅ New Number Purchase Successful</h2>", bot_src)
-        self.assertIn("<h2>📢 New Purchase Alert</h2>", bot_src)
         self.assertNotIn("<pre><u>✅", bot_src)
-        s3_src = (root / "server3.py").read_text(encoding="utf-8")
-        self.assertIn("<h2>✅ New Number Purchase Successful</h2>", s3_src)
+        sales_src = (root / "sales_log.py").read_text(encoding="utf-8")
+        self.assertIn("4913490501279154993", sales_src)      # owner's premium tick
+        self.assertIn('_row("🔑", "Code"', sales_src)         # "Code", never "OTP"
+        self.assertNotIn("OTP", sales_src)
 
         # 20 items per page (10 left, 10 right) for both services and countries
         self.assertEqual(allapps.SERVICES_PER_PAGE, 20)

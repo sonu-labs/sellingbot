@@ -1487,7 +1487,7 @@ def register_otp_handlers(*, dp, bot, db, users_col, api_key, rate, markup=0, se
                 f"<b>🔍 Search {'apps' if doc['kind'] == 'services' else 'countries'}</b>\n\n{hint}\n\n"
                 f"Up to {SEARCH_MAX_QUERY} characters — send it as your next message in this chat.",
                 parse_mode="HTML",
-                reply_markup=keyboard([[button("✖️ Cancel", f"otp:searchclear:{doc['_id']}")]]))
+                reply_markup=keyboard([[button("❌ Cancel", f"otp:searchclear:{doc['_id']}")]]))
             # FSM state is stored for this user/chat only; the owner id is
             # stored as well and re-checked when the text arrives.
             await state.update_data(otp_search_token=str(doc["_id"]), otp_search_uid=uid)

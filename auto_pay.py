@@ -80,13 +80,17 @@ def verify_fampay_invoice(reference: str):
         }
 
     if not FAMPAY_API_KEY:
-        logger.error("FamPay API key is not configured")
+        # config.py ships a working default key, so this can only happen when an
+        # operator overrides it with an empty env value. Never tell the buyer that
+        # the integration is misconfigured - report it as a temporary outage and
+        # keep the detail in the logs for the admin.
+        logger.error("FamPay API key is missing (empty override)")
         return {
             "success": False,
             "received": False,
             "already_verified": False,
-            "status_code": 401,
-            "message": "FamPay API key is not configured",
+            "status_code": 503,
+            "message": "FamPay verification is temporarily unavailable",
         }
 
     id_field = "utr" if reference.isdigit() else "transaction_id"
