@@ -22,6 +22,7 @@ from pymongo import ReturnDocument
 
 from smm_panel import normalize_currency, render_description_block
 from command_screens import NOOP_STATE, OPENING_SERVICE, open_screen
+import sales_log
 
 logger = logging.getLogger("smm")
 
@@ -36,7 +37,13 @@ PLATFORM_PRESETS = (
     {"slug": "instagram", "name": "Instagram", "emoji": "📸"},
 )
 BOT_USERNAME = os.getenv("SMM_BOT_USERNAME", os.getenv("BOT_USERNAME", "")).lstrip("@")
-UPDATES_CHANNEL = os.getenv("UPDATES_CHANNEL", "").lstrip("@")
+# Always fall back to the shared branding value so a log footer can never lose
+# the channel handle when the env var is unset (the default is TGAForu).
+try:  # pragma: no cover - config is importable in the real bot
+    from branding import updates_channel as _updates_channel
+except Exception:  # pragma: no cover
+    _updates_channel = lambda: os.getenv("UPDATES_CHANNEL", "TGAForu").lstrip("@")  # noqa: E731
+UPDATES_CHANNEL = (os.getenv("UPDATES_CHANNEL") or _updates_channel() or "TGAForu").lstrip("@")
 
 
 def _smm_bot_username() -> str:
@@ -48,13 +55,20 @@ def _smm_bot_username() -> str:
         return BOT_USERNAME
 
 
+def _smm_bot_handle() -> str:
+    """Bot handle for footers; empty only when get_me has not resolved yet."""
+    return (_smm_bot_username() or BOT_USERNAME or "").lstrip("@")
+
+
 def _smm_log_footer() -> str:
     """Premium footer for public SMM log posts (same everywhere in the bot)."""
     try:
         from branding import log_footer
-        return log_footer(_smm_bot_username(), UPDATES_CHANNEL)
+        return log_footer(_smm_bot_handle(), UPDATES_CHANNEL)
     except Exception:
-        return f"<b>• @{BOT_USERNAME} || @{UPDATES_CHANNEL}</b>"
+        parts = [f"@{handle}" for handle in (_smm_bot_handle(), UPDATES_CHANNEL) if handle]
+        from rich_messages import tg_icon
+        return f"<b>• {tg_icon()} {' || '.join(parts)}</b>"
 
 CHECK_EVERY_SECONDS = 60
 NOTIFY_BACKFILL_HOURS = 72
@@ -1317,15 +1331,14 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 raw,
             )
             await log_public(
-                "<h2>✅ New SMM Order Placed</h2>"
-                f"<blockquote>"
-                f"🚀 <b>Platform:</b> {h(platform.get('name'))}\n"
-                f"🎯 <b>Service:</b> {h(svc.get('name'))}\n"
-                f"🔢 <b>Quantity:</b> <code>{qty}</code>\n"
-                f"💵 <b>Price:</b> <code>₹{price:.2f}</code>\n"
-                f"🔗 <b>Link:</b> {h(public_link_label(platform.get('name')))}"
-                f"</blockquote>"
-                f"<p>{_smm_log_footer()}</p>"
+                sales_log.smm_card(
+                    platform=platform.get("name"),
+                    service=svc.get("name"),
+                    quantity=qty,
+                    price=f"₹{price:.2f}",
+                    link_label=public_link_label(platform.get("name")),
+                    footer=_smm_log_footer(),
+                )
             )
         finally:
             _placing_users.discard(uid)

@@ -86,6 +86,7 @@ WARM_EVERY = int(os.getenv("S4_WARM_EVERY", "300"))   # seconds between backgrou
 WARM_TOP = int(os.getenv("S4_WARM_TOP", "3"))        # how many popular services are kept warm
 
 import logfmt as _lf
+import sales_log
 
 _db_api_key_getter = None
 
@@ -419,29 +420,38 @@ CUSTOM_FLAG_NAME_ALIASES = {
     "wales": "🏴\U000e0067\U000e0062\U000e0077\U000e006c\U000e0073\U000e007f",
 }
 
-APP_CUSTOM_EMOJI_IDS = {
-    "telegram": TELEGRAM_EMOJI_ID,
-    "whatsapp": WHATSAPP_EMOJI_ID,
-    "google / gmail": "5796209712009581332",
-    "instagram": "5348533850429470257",
-    "chatgpt / openai": "5796185041717433060",
-    "twitter / x": "4997271698177787448",
-    "tiktok": "5397672154651181662",
-    "facebook": "5933728045067145810",
-    "amazon": "5877216935560613534",
-    "discord": "5935845927800551672",
-    "netflix": "5877576553172308576",
-    "snapchat": "5359441366554255082",
-    "microsoft": "5812213339975060848",
-    "apple": "4988036964440606257",
-    "uber": "5298715455316303708",
-    "paypal": "5352652333224310553",
-    "spotify": "5868508172108435919",
-    "steam": "5373144051690258848",
-    "reddit": "5330321861949539755",
-    "tinder": "5174973624997642929",
+# Every ID must belong to one of the bot's own premium packs, otherwise
+# Telegram renders whatever glyph that foreign pack happens to hold - that is
+# how the Server 4 app rows ended up showing random symbols instead of the app
+# icon. Each app maps to a plain emoji and the ID is resolved through
+# rich_messages.EMOJI_IDS, so the icon is always pack-verified. Telegram and
+# WhatsApp keep the owner-supplied brand IDs.
+APP_EMOJI_CHARS = {
+    "google / gmail": "\U0001F4E7",
+    "instagram": "\U0001F4F8",
+    "chatgpt / openai": "\U0001F916",
+    "twitter / x": "\U0001F426",
+    "tiktok": "\U0001F3B5",
+    "facebook": "\U0001F465",
+    "amazon": "\U0001F6D2",
+    "discord": "\U0001F3AE",
+    "netflix": "\U0001F3AC",
+    "snapchat": "\U0001F47B",
+    "microsoft": "\U0001F4BB",
+    "apple": "\U0001F34F",
+    "uber": "\U0001F697",
+    "paypal": "\U0001F4B3",
+    "spotify": "\U0001F3A7",
+    "steam": "\U0001F3AE",
+    "reddit": "\U0001F47D",
+    "tinder": "\U0001F498",
 }
-OTHER_APP_CUSTOM_EMOJI_ID = "5409119256107297715"
+APP_CUSTOM_EMOJI_IDS = {"telegram": TELEGRAM_EMOJI_ID, "whatsapp": WHATSAPP_EMOJI_ID}
+for _app_key, _app_char in APP_EMOJI_CHARS.items():
+    if _RM_EMOJI_IDS.get(_app_char):
+        APP_CUSTOM_EMOJI_IDS[_app_key] = _RM_EMOJI_IDS[_app_char]
+# Neutral, pack-verified fallback (the phone icon) for unmapped apps.
+OTHER_APP_CUSTOM_EMOJI_ID = _RM_EMOJI_IDS["\U0001F4F2"]
 
 
 def app_custom_emoji_id(label: str) -> str:
@@ -460,6 +470,20 @@ def app_custom_emoji_id(label: str) -> str:
         "twitter": "twitter / x",
         "x": "twitter / x",
         "wa": "whatsapp",
+        "fb": "facebook",
+        "meta": "facebook",
+        "amazon web services": "amazon",
+        "aws": "amazon",
+        "ms": "microsoft",
+        "microsoft outlook": "microsoft",
+        "outlook": "microsoft",
+        "hotmail": "microsoft",
+        "apple id": "apple",
+        "icloud": "apple",
+        "uber eats": "uber",
+        "spotify premium": "spotify",
+        "steam guard": "steam",
+        "reddit inc": "reddit",
     }
     return APP_CUSTOM_EMOJI_IDS.get(aliases.get(key, key), OTHER_APP_CUSTOM_EMOJI_ID)
 
@@ -1387,7 +1411,7 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             "</blockquote>"
         )
         if otp:
-            text += f"<blockquote>🔑 <b>OTP Code:</b> <code>{escape(otp)}</code></blockquote>"
+            text += f"<blockquote>🔑 <b>Code:</b> <code>{escape(otp)}</code></blockquote>"
         elif active_task:
             text += ("<blockquote>⏳ <b>Live session is open</b> — tap <b>Get OTP Again</b> for the "
                      "latest code from the provider.</blockquote>")
@@ -1454,7 +1478,7 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                         "<h2>✅ OTP Received</h2>"
                         "<blockquote>"
                         f"📞 <b>Number:</b> <code>+{str(order.get('number') or '').lstrip('+')}</code><br>"
-                        f"🔑 <b>OTP Code:</b> <code>{escape(str(val))}</code>"
+                        f"🔑 <b>Code:</b> <code>{escape(str(val))}</code>"
                         "</blockquote>"
                     ),
                     parse_mode="HTML",
@@ -2188,7 +2212,7 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             f"📞 <b>Number:</b> <code>+{task['phone']}</code><br>"
             f"📦 <b>App:</b> {_lf.app_html(svc_label, app_custom_emoji_id(svc_label))}<br>"
             f"🌍 <b>Country:</b> {flag_for(task['country'])} <b>{escape(task['country'])}</b><br>"
-            f"🔑 <b>OTP Code:</b> <code>{escape(str(otp))}</code>"
+            f"🔑 <b>Code:</b> <code>{escape(str(otp))}</code>"
             "</blockquote>",
             kb,
         )
@@ -2216,35 +2240,31 @@ def register_server4_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 )],
                 [btn("📢 Updates", url=f"https://t.me/{UPDATES_CHANNEL}")],
             ])
-            masked_number = mask_purchase_number(task["phone"])
-            country_display = f"{flag_for(task['country'])} <b>{escape(task['country'])}</b>"
-            app_display = _lf.app_html(task["service"], app_custom_emoji_id(task["service"]))
-            sales_text = (
-                "<h2>✅ New Virtual Number Purchased</h2>"
-                "<blockquote>"
-                f"📦 <b>App:</b> {app_display}<br>"
-                f"🌍 <b>Country:</b> {country_display}<br>"
-                f"📞 <b>Number:</b> <code>{escape(masked_number)}</code><br>"
-                f"💰 <b>Price:</b> <code>{_fmt(task['price'])}</code><br>"
-                "🖥️ <b>Server:</b> <code>Server 4</code>"
-                "</blockquote>"
+            sales_text = sales_log.public_card(
+                country=task["country"],
+                application=task["service"],
+                number=task["phone"],
+                code=task.get("otp") or "••••••",
+                server="s4",
+                price=_fmt(task["price"]),
             )
             await bot.send_message(SALES_CHANNEL, premiumize_text(sales_text),
                                    reply_markup=sales_kb, parse_mode="HTML")
-            profit_line = ""
+            profit_line = None
             if task.get("cost_inr") is not None:
                 pf = task["price"] - task["cost_inr"]
-                profit_line = f"<br>📈 <b>Profit:</b> <code>₹{pf:.2f}</code>"
-            admin_log_text = (
-                "<h2>✅ New Virtual Number Purchased</h2>"
-                "<blockquote>"
-                f"👤 <b>Buyer:</b> @{escape(uname)} (<code>{task['user_id']}</code>)<br>"
-                f"📦 <b>App:</b> {app_display}<br>"
-                f"🌍 <b>Country:</b> {country_display} · Route <code>{escape(str(task['operator']))}</code><br>"
-                f"📞 <b>Number:</b> <code>{escape(masked_number)}</code><br>"
-                f"💰 <b>Price:</b> <code>{_fmt(task['price'])}</code>{profit_line}<br>"
-                "🖥️ <b>Server:</b> <code>Server 4</code>"
-                "</blockquote>"
+                profit_line = f"₹{pf:.2f}"
+            admin_log_text = sales_log.admin_card(
+                country=task["country"],
+                application=task["service"],
+                number=task["phone"],
+                code=task.get("otp") or "••••••",
+                server="s4",
+                route=task["operator"],
+                price=_fmt(task["price"]),
+                buyer=f"@{escape(uname)}",
+                user_id=task["user_id"],
+                profit=profit_line,
             )
             await bot.send_message(ADMIN_LOG_CHANNEL, premiumize_text(admin_log_text), parse_mode="HTML")
         except Exception as e:

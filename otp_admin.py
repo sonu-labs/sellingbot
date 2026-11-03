@@ -541,7 +541,7 @@ def register_otp_admin_handlers(*, dp, bot, db, users_col, settings_col, admin_i
         if order.get("number"):
             lines.append(f"<br>• <b>Number:</b> <code>{escape(str(order['number']))}</code>")
         if order.get("otp"):
-            lines.append(f"<br>• <b>OTP:</b> <code>{escape(str(order['otp']))}</code>")
+            lines.append(f"<br>• <b>Code:</b> <code>{escape(str(order['otp']))}</code>")
         if order.get("review_reason"):
             lines.append(f"<br>• <b>Review reason:</b> <code>{escape(str(order['review_reason']))}</code>")
         if order.get("refund_note"):

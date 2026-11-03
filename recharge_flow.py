@@ -2,6 +2,7 @@ import asyncio
 import base64
 import datetime
 import hashlib
+import logging
 import math
 import secrets
 
@@ -37,8 +38,10 @@ from payment_settings import (
     toggle_crypto,
     toggle_usdt,
 )
-from config import BINANCE_PAY_ID, BINANCE_QR_URL
+from config import BINANCE_PAY_ID, BINANCE_QR_URL, FAMPAY_UPI
 from rich_messages import UPI_EMOJI_ID, upi_icon
+
+logger = logging.getLogger(__name__)
 
 
 # CONFIG
@@ -511,7 +514,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             })
 
             kb = InlineKeyboardBuilder()
-            kb.button(text="📋 Copy UPI ID", copy_text=CopyTextButton(text="swatireceiver@fam"))
+            kb.button(text="📋 Copy UPI ID", copy_text=CopyTextButton(text=FAMPAY_UPI))
             kb.button(
                 text="✅ I Paid — Verify UTR / Transaction ID",
                 callback_data=f"verify_fampay:{payment_id}",
@@ -521,7 +524,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             caption = (
                 "<h2>📲 FamPay / UPI Instant Deposit</h2>"
                 "<blockquote>👤 <b>Payee Name:</b> Swati Kumari<br>"
-                "🆔 <b>UPI ID:</b> <code>swatireceiver@fam</code><br>"
+                f"🆔 <b>UPI ID:</b> <code>{FAMPAY_UPI}</code><br>"
                 f"💵 <b>Minimum Deposit:</b> <code>₹{MIN_INR_DEPOSIT}</code></blockquote>"
                 "<blockquote>⚡ <b>How to Complete Payment</b><br>"
                 "1. Scan the QR code above or pay directly to the UPI ID.<br>"
@@ -978,10 +981,13 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         if not res.get("success") or res.get("received") is not True:
             status_code = int(res.get("status_code") or 0)
             if status_code == 401:
-                await state.clear()
+                # The API key is hard-coded in config.py, so a 401 means the
+                # upstream rejected it. Log it for the admin and show the buyer a
+                # normal "try again" message instead of a configuration error.
+                logger.error("FamPay verify returned 401 for reference %s", reference)
                 result_text = (
-                    "❌ <b>FamPay verification is not configured correctly.</b> "
-                    "Please contact Support."
+                    "⚠️ <b>Verification service is temporarily unavailable.</b> "
+                    "You can send the same reference again in a little while."
                 )
             elif status_code == 400:
                 result_text = (
@@ -1008,8 +1014,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
                 parse_mode="HTML",
                 reply_markup=_cancel_kb().as_markup(),
             )
-            if status_code != 401:
-                await state.update_data(last_msg=wait_msg.message_id)
+            await state.update_data(last_msg=wait_msg.message_id)
             return
 
         if str(res.get("currency") or "").upper() != "INR":

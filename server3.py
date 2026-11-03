@@ -16,6 +16,7 @@ from aiogram.types import (
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from command_screens import OPENING_SERVICE, open_screen
 import country_flags
+import sales_log
 from rich_messages import (
     RESTRICTED_FLAG_EMOJI_IDS,
     TELEGRAM_EMOJI_ID,
@@ -1005,7 +1006,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                 otp_code = text.split(":")[1]
                 orders_col.update_one({"order_id": order_id}, {"$set": {"status": "completed", "otp": otp_code}})
                 kb = InlineKeyboardMarkup(inline_keyboard=[
-                    [InlineKeyboardButton(text="📋 Copy OTP Code", copy_text=CopyTextButton(text=otp_code))],
+                    [InlineKeyboardButton(text="📋 Copy Code", copy_text=CopyTextButton(text=otp_code))],
                     [InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=intl_number(phone_number)))],
                 ])
                 success_text = (
@@ -1013,7 +1014,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                     f"<blockquote>"
                     f"{cm['emoji']} <b>App:</b> {cm['name']}<br>"
                     f"📞 <b>Number:</b> <code>{intl_number(phone_number)}</code><br>"
-                    f"🔑 <b>OTP Code:</b> <code>{otp_code}</code>"
+                    f"🔑 <b>Code:</b> <code>{otp_code}</code>"
                     f"</blockquote>"
                 )
                 try:
@@ -1021,29 +1022,26 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                 except:
                     await bot.send_message(user_id, success_text, parse_mode="HTML", reply_markup=kb)
 
-                public_log = (
-                    f"<h2>✅ New {cm['name']} Purchase</h2>"
-                    f"<blockquote>"
-                    f"🌍 <b>Country:</b> {item['country_name']}<br>"
-                    f"{cm['emoji']} <b>Application:</b> {cm['name']}<br>"
-                    f"📞 <b>Number:</b> <code>{mask_phone(phone_number)}</code><br>"
-                    f"🔑 <b>Code:</b> <code>••••</code>"
-                    f"</blockquote>"
-                    f"<p>{_s3_log_footer()}</p>"
+                public_log = sales_log.public_card(
+                    country=item["country_name"],
+                    application=cm["name"],
+                    number=phone_number,
+                    code=otp_code,
+                    server="s3",
+                    price=f"₹{item['sell_price_inr']}",
                 )
                 kb_pub = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=f"https://t.me/{_s3_bot_username()}?start=s3wa")]])
                 try: await bot.send_message(SALES, public_log, parse_mode="HTML", reply_markup=kb_pub)
                 except: pass
 
-                admin_log = (
-                    f"<h2>📢 Store Sale Alert ({cm['name']})</h2>"
-                    f"<blockquote>"
-                    f"🌍 <b>Country:</b> {item['country_name']}<br>"
-                    f"📞 <b>Number:</b> <code>{intl_number(phone_number)}</code><br>"
-                    f"🔑 <b>OTP:</b> <code>{otp_code}</code><br>"
-                    f"👤 <b>Buyer:</b> <code>{user_id}</code><br>"
-                    f"💵 <b>Price:</b> ₹{item['sell_price_inr']}"
-                    f"</blockquote>"
+                admin_log = sales_log.admin_card(
+                    country=item["country_name"],
+                    application=cm["name"],
+                    number=phone_number,
+                    code=otp_code,
+                    server="s3",
+                    user_id=user_id,
+                    price=f"₹{item['sell_price_inr']}",
                 )
                 try: await bot.send_message(ADMINLOG, admin_log, parse_mode="HTML")
                 except: pass
@@ -1154,7 +1152,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
         def render_otp(otp_code: str):
             cm = category_meta("wa")
             kb = InlineKeyboardMarkup(inline_keyboard=[
-                [InlineKeyboardButton(text="📋 Copy OTP Code", copy_text=CopyTextButton(text=otp_code))],
+                [InlineKeyboardButton(text="📋 Copy Code", copy_text=CopyTextButton(text=otp_code))],
                 [InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=intl_number(order.get('number', '')))),
                  InlineKeyboardButton(text="📦 My Orders", callback_data="s3h:0")],
             ])
@@ -1162,7 +1160,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                 f"<h2>✅ Order Completed</h2>"
                 f"<blockquote>"
                 f"📞 <b>Number:</b> <code>{intl_number(order.get('number', ''))}</code><br>"
-                f"🔑 <b>OTP Code:</b> <code>{otp_code}</code>"
+                f"🔑 <b>Code:</b> <code>{otp_code}</code>"
                 f"</blockquote>"
             )
             return text, kb
@@ -1975,17 +1973,13 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             pass
 
         if not already_logged:
-            channel_message = (
-                f"<h2>✅ New Number Purchase Successful</h2>"
-                f"<blockquote>"
-                f"🌍 <b>Country:</b> {country_display_name}\n"
-                f"{tg_icon()} <b>Application:</b> Telegram\n"
-                f"📞 <b>Number:</b> <code>{masked_number}</code>\n"
-                f"🔑 <b>OTP:</b> <span class='tg-spoiler'>{code}</span>\n"
-                f"🌐 <b>Server:</b> (3)\n"
-                f"🔐 <b>Password:</b> <span class='tg-spoiler'>{password_text}</span>"
-                f"</blockquote>"
-                f"<p>{_s3_log_footer()}</p>"
+            channel_message = sales_log.public_card(
+                country=country_display_name,
+                application="Telegram",
+                number=phone_number,
+                code=code,
+                password=password_text,
+                server="s3",
             )
 
             buy_button = InlineKeyboardMarkup(
@@ -2002,7 +1996,7 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             f"<h2>✅ {tg_icon()} Order Completed</h2>"
             f"<blockquote>"
             f"📞 <b>Number:</b> <code>{phone_number}</code>\n"
-            f"🔑 <b>OTP Code:</b> <code>{code}</code>\n"
+            f"🔑 <b>Code:</b> <code>{code}</code>\n"
             f"🔐 <b>2FA Password:</b> <code>{password_text}</code>"
             f"</blockquote>"
         )
