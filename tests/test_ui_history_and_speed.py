@@ -71,49 +71,46 @@ class PremiumEmojiIdTests(unittest.TestCase):
         ))
 
     def test_first_page_app_premium_ids(self):
-        # App icons must come from the bot's own packs. The old hand-written IDs
-        # pointed at a foreign pack, so Telegram rendered unrelated glyphs
-        # (mic / poo / shock faces) on the All-Apps and Server 4 app rows.
-        pack_ids = set(rm.EMOJI_IDS.values())
-        expected_chars = {
-            "google / gmail": "\U0001F4E7",
-            "instagram": "\U0001F4F8",
-            "chatgpt / openai": "\U0001F916",
-            "twitter / x": "\U0001F426",
-            "tiktok": "\U0001F3B5",
-            "facebook": "\U0001F465",
-            "amazon": "\U0001F6D2",
-            "discord": "\U0001F3AE",
-            "netflix": "\U0001F3AC",
-            "snapchat": "\U0001F47B",
-            "microsoft": "\U0001F4BB",
-            "apple": "\U0001F34F",
-            "uber": "\U0001F697",
-            "paypal": "\U0001F4B3",
-            "spotify": "\U0001F3A7",
-            "steam": "\U0001F3AE",
-            "reddit": "\U0001F47D",
-            "tinder": "\U0001F498",
+        # The storefront must keep the owner-supplied brand logos.
+        expected = {
+            "Telegram": rm.TELEGRAM_EMOJI_ID,
+            "WhatsApp": rm.WHATSAPP_EMOJI_ID,
+            "Google / Gmail": "5796209712009581332",
+            "Instagram": "5348533850429470257",
+            "ChatGPT / OpenAI": "5796185041717433060",
+            "Twitter / X": "4997271698177787448",
+            "TikTok": "5397672154651181662",
+            "Facebook": "5933728045067145810",
+            "Amazon": "5877216935560613534",
+            "Discord": "5935845927800551672",
+            "Netflix": "5877576553172308576",
+            "Snapchat": "5359441366554255082",
+            "Microsoft": "5812213339975060848",
+            "Apple": "4988036964440606257",
+            "Uber": "5298715455316303708",
+            "PayPal": "5352652333224310553",
+            "Spotify": "5868508172108435919",
+            "Steam": "5373144051690258848",
+            "Reddit": "5330321861949539755",
+            "Tinder": "5174973624997642929",
         }
-        for label, char in expected_chars.items():
-            emoji_id = rm.EMOJI_IDS[char]
-            self.assertIn(emoji_id, pack_ids, label)
+        for label, emoji_id in expected.items():
             self.assertEqual(allapps.app_custom_emoji_id(label), emoji_id, label)
             self.assertEqual(server4.app_custom_emoji_id(label), emoji_id, label)
-        # Telegram / WhatsApp keep the owner-supplied brand IDs.
-        self.assertEqual(allapps.app_custom_emoji_id("Telegram"), rm.TELEGRAM_EMOJI_ID)
-        self.assertEqual(server4.app_custom_emoji_id("WhatsApp"), rm.WHATSAPP_EMOJI_ID)
-        # Unknown apps fall back to a pack-verified icon, never a foreign one.
-        self.assertIn(allapps.OTHER_APP_CUSTOM_EMOJI_ID, pack_ids)
-        self.assertIn(server4.OTHER_APP_CUSTOM_EMOJI_ID, pack_ids)
-        self.assertEqual(allapps.app_custom_emoji_id("Bigbasket"), rm.EMOJI_IDS["\U0001F4F2"])
-        self.assertEqual(server4.app_custom_emoji_id("Bigbasket"), rm.EMOJI_IDS["\U0001F4F2"])
-        # No foreign IDs left in the maps.
-        for mapping in (allapps.APP_CUSTOM_EMOJI_IDS, server4.APP_CUSTOM_EMOJI_IDS):
-            for label, emoji_id in mapping.items():
-                if label in ("telegram", "whatsapp"):
-                    continue
-                self.assertIn(emoji_id, pack_ids, label)
+        # Both servers resolve exactly the same icon for every label.
+        for label in expected:
+            self.assertEqual(
+                allapps.app_custom_emoji_id(label),
+                server4.app_custom_emoji_id(label),
+                label,
+            )
+        # An app that is not in the table falls back to a pack-verified icon
+        # (the phone), never to a foreign id that renders as a random glyph.
+        fallback = rm.EMOJI_IDS["\U0001F4F2"]
+        self.assertEqual(allapps.OTHER_APP_CUSTOM_EMOJI_ID, fallback)
+        self.assertEqual(server4.OTHER_APP_CUSTOM_EMOJI_ID, fallback)
+        self.assertEqual(allapps.app_custom_emoji_id("Bigbasket"), fallback)
+        self.assertEqual(server4.app_custom_emoji_id("Bigbasket"), fallback)
 
 
 class AllCountriesResilienceTests(unittest.TestCase):
