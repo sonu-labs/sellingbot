@@ -39,6 +39,7 @@ from payment_settings import (
     toggle_usdt,
 )
 from config import BINANCE_PAY_ID, BINANCE_QR_URL, FAMPAY_UPI
+import fampay_settings
 from rich_messages import UPI_EMOJI_ID, upi_icon
 
 logger = logging.getLogger(__name__)
@@ -100,9 +101,12 @@ class RechargeState(StatesGroup):
     admin_usdt_network_name = State()
     admin_usdt_address = State()
     admin_cwallet_id = State()
+    admin_fampay_key = State()
 
 
 def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, settings_col, ADMIN_IDS):
+    # The FamPay API key lives in this same settings collection (admin panel).
+    fampay_settings.bind(settings_col)
     """Register recharge handlers and return the automatic sweeper starter.
 
     ``txns_col`` contains INR gateway, manual UPI, and Cwallet transactions.
@@ -961,7 +965,10 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             return
 
         wait_msg = await message.answer("⌛ <i>Verifying payment…</i>", parse_mode="HTML")
-        res = await asyncio.to_thread(verify_fampay_invoice, reference)
+        fampay_key, _fampay_source = await asyncio.to_thread(
+            fampay_settings.resolve_api_key, settings_col
+        )
+        res = await asyncio.to_thread(verify_fampay_invoice, reference, fampay_key)
 
         if res.get("already_verified") is True:
             txns_col.update_one(
@@ -2248,6 +2255,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
     def _settings_kb(settings: dict) -> InlineKeyboardBuilder:
         kb = InlineKeyboardBuilder()
         gateway = settings.get("active_inr_gateway")
+        fampay_masked, _fampay_src, fampay_set = fampay_settings.status(settings_col)
         kb.button(
             text=f"💳 INR: {'UPI ✅' if gateway == 'upi' else 'UPI'}",
             callback_data="pset_inr:upi",
@@ -2297,9 +2305,15 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             text="📷 Set/Replace Manual UPI QR",
             callback_data="pset_manual_upi_qr",
         )
+        kb.button(
+            text=f"🔑 FamPay API Key: {fampay_masked}",
+            callback_data="pset_fampay_key",
+        )
+        if fampay_set:
+            kb.button(text="🗑 Clear FamPay API Key", callback_data="pset_fampay_key_clear")
         kb.button(text="⬅️ Admin Panel", callback_data="admin_refresh")
         kb.button(text="❌ Close", callback_data="pset_close")
-        kb.adjust(2, 1, 2, 2, 1, 1, 1, 2, 1, 2)
+        kb.adjust(2, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1)
         return kb
 
     async def show_payment_settings(target, state: FSMContext | None = None, edit=False):
@@ -2308,6 +2322,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         settings = get_settings(settings_col)
         configured_count = len(get_usdt_networks(settings_col))
         manual_qr_status = "Set ✅" if settings.get("manual_upi_qr_file_id") else "Not set ❌"
+        fampay_masked, fampay_source, fampay_set = fampay_settings.status(settings_col)
         text = (
             "<h2>💳 Payment Gateway Control Center</h2>"
             "<blockquote>⚡ <b>Automated Gateways</b><br>"
@@ -2321,6 +2336,10 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"• <b>Manual UPI ID:</b> <code>{escape(str(settings.get('manual_upi_id') or 'Not set'))}</code><br>"
             f"• <b>Manual UPI Payee:</b> <code>{escape(str(settings.get('manual_upi_name') or 'Not set'))}</code><br>"
             f"• <b>Manual UPI QR:</b> <code>{manual_qr_status}</code></blockquote>"
+            f"<blockquote>🔑 <b>FamPay Configuration</b><br>"
+            f"• <b>API Key:</b> <code>{escape(fampay_masked)}</code> · "
+            f"<code>{escape(fampay_source)}</code><br>"
+            f"• <b>UPI ID:</b> <code>{escape(FAMPAY_UPI)}</code></blockquote>"
             "<p>🎛️ <i>Tap any switch below to toggle gateways or configure deposit details:</i></p>"
         )
         kb = _settings_kb(settings)
@@ -2410,6 +2429,14 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             await cq.answer("Not authorized.", show_alert=True)
             return
         choice = cq.data.split(":", 1)[1]
+        if choice == "fampay":
+            _masked, _src, key_set = fampay_settings.status(settings_col)
+            if not key_set:
+                await cq.answer(
+                    "Set the FamPay API key first (🔑 FamPay API Key button).",
+                    show_alert=True,
+                )
+                return
         set_inr_gateway(settings_col, None if choice == "off" else choice)
         await show_payment_settings(cq.message, edit=True)
         await cq.answer(f"INR gateway set to: {choice}")
@@ -2576,6 +2603,76 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             upsert=True,
         )
         await show_payment_settings(message, state=state, edit=False)
+
+    # ---- FamPay API key (admin panel only; nothing is hard-coded) ----
+    @dp.callback_query(F.data == "pset_fampay_key")
+    async def pset_fampay_key(cq: CallbackQuery, state: FSMContext):
+        if not is_admin(cq.from_user.id):
+            await cq.answer("Not authorized.", show_alert=True)
+            return
+        await state.clear()
+        masked, source, _is_set = fampay_settings.status(settings_col)
+        prompt = await cq.message.answer(
+            "🔑 <b>FamPay API Key</b>\n\n"
+            f"Current: <code>{escape(masked)}</code> (<code>{escape(source)}</code>)\n\n"
+            "Send the FamPay / Rulebreaker verification key now. It is stored in the "
+            "bot database, applied immediately and shown only as the last 4 characters.",
+            parse_mode="HTML",
+            reply_markup=_back_kb("pset_back").as_markup(),
+        )
+        await state.update_data(last_msg=prompt.message_id)
+        await state.set_state(RechargeState.admin_fampay_key)
+        await cq.answer()
+
+    @dp.message(StateFilter(RechargeState.admin_fampay_key))
+    async def admin_fampay_key(message: Message, state: FSMContext):
+        if not is_admin(message.from_user.id):
+            return
+        data = await state.get_data()
+        raw = message.text or ""
+        await _delete_message(message)          # never leave a raw key in the chat
+        await _delete_saved_prompt(message.chat.id, data)
+        try:
+            await asyncio.to_thread(
+                fampay_settings.set_key, raw, settings_col, message.from_user.id
+            )
+        except ValueError as exc:
+            prompt = await message.answer(
+                f"❌ {escape(str(exc))}\n\nSend the key again, or tap Back to cancel.",
+                parse_mode="HTML",
+                reply_markup=_back_kb("pset_back").as_markup(),
+            )
+            await state.update_data(last_msg=prompt.message_id)
+            return
+        except Exception as exc:  # pragma: no cover - DB hiccup
+            logger.warning("FamPay key save failed: %r", exc)
+            prompt = await message.answer(
+                "❌ Could not save that key. Please try again.",
+                reply_markup=_back_kb("pset_back").as_markup(),
+            )
+            await state.update_data(last_msg=prompt.message_id)
+            return
+        await message.answer(
+            "✅ <b>FamPay API key saved.</b> Deposits will use it right away.",
+            parse_mode="HTML",
+        )
+        await show_payment_settings(message, state=state, edit=False)
+
+    @dp.callback_query(F.data == "pset_fampay_key_clear")
+    async def pset_fampay_key_clear(cq: CallbackQuery, state: FSMContext):
+        if not is_admin(cq.from_user.id):
+            await cq.answer("Not authorized.", show_alert=True)
+            return
+        try:
+            await asyncio.to_thread(
+                fampay_settings.clear_key, settings_col, cq.from_user.id
+            )
+        except Exception as exc:  # pragma: no cover - DB hiccup
+            logger.warning("FamPay key clear failed: %r", exc)
+            await cq.answer("Could not clear the key, try again.", show_alert=True)
+            return
+        await show_payment_settings(cq.message, state=state, edit=True)
+        await cq.answer("FamPay API key cleared")
 
     @dp.callback_query(F.data == "pset_manual_upi_name")
     async def pset_manual_upi_name(cq: CallbackQuery, state: FSMContext):

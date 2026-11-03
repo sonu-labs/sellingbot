@@ -133,7 +133,7 @@ class NoBlockingHotPathTests(unittest.TestCase):
         for call in (
             "await asyncio.to_thread(create_upi_invoice, amount)",
             "await asyncio.to_thread(verify_upi_invoice, order_id)",
-            "await asyncio.to_thread(verify_fampay_invoice, reference)",
+            "await asyncio.to_thread(verify_fampay_invoice, reference, fampay_key)",
             "await asyncio.to_thread(verify_binance_order, target)",
             "await asyncio.to_thread(create_invoice, usdt, order_id)",
             "await asyncio.to_thread(check_invoice, track_id)",
