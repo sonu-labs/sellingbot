@@ -40,6 +40,7 @@ from payment_settings import (
 )
 from config import BINANCE_PAY_ID, BINANCE_QR_URL, FAMPAY_UPI
 import fampay_settings
+import gateway_settings
 from rich_messages import UPI_EMOJI_ID, upi_icon
 
 logger = logging.getLogger(__name__)
@@ -102,11 +103,43 @@ class RechargeState(StatesGroup):
     admin_usdt_address = State()
     admin_cwallet_id = State()
     admin_fampay_key = State()
+    admin_upi_key = State()
+    admin_upi_url = State()
+    admin_cwallet_key = State()
+    admin_cwallet_url = State()
+
+
+GATEWAY_PROMPTS = {
+    "upi_api_key": (
+        "🔑 <b>UPI API Key</b>",
+        "Send the UPI payment-link gateway API key (the <code>api_key</code> value).",
+    ),
+    "upi_api_url": (
+        "🌐 <b>UPI API URL</b>",
+        "Send the full gateway endpoint URL, starting with http:// or https://.",
+    ),
+    "cwallet_api_key": (
+        "🔑 <b>USDT Cwallet API Key</b>",
+        "Send the Cwallet merchant API key that is used as a Bearer token.",
+    ),
+    "cwallet_api_url": (
+        "🌐 <b>USDT Cwallet API URL</b>",
+        "Send the Cwallet base URL, starting with http:// or https://.",
+    ),
+}
+
+GATEWAY_STATES = {
+    "upi_api_key": RechargeState.admin_upi_key,
+    "upi_api_url": RechargeState.admin_upi_url,
+    "cwallet_api_key": RechargeState.admin_cwallet_key,
+    "cwallet_api_url": RechargeState.admin_cwallet_url,
+}
 
 
 def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, settings_col, ADMIN_IDS):
     # The FamPay API key lives in this same settings collection (admin panel).
     fampay_settings.bind(settings_col)
+    gateway_settings.bind(settings_col)
     """Register recharge handlers and return the automatic sweeper starter.
 
     ``txns_col`` contains INR gateway, manual UPI, and Cwallet transactions.
@@ -2256,6 +2289,8 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         kb = InlineKeyboardBuilder()
         gateway = settings.get("active_inr_gateway")
         fampay_masked, _fampay_src, fampay_set = fampay_settings.status(settings_col)
+        upi_key_masked, _upi_src, _upi_set = gateway_settings.status("upi_api_key", settings_col)
+        cw_key_masked, _cw_src, _cw_set = gateway_settings.status("cwallet_api_key", settings_col)
         kb.button(
             text=f"💳 INR: {'UPI ✅' if gateway == 'upi' else 'UPI'}",
             callback_data="pset_inr:upi",
@@ -2311,9 +2346,13 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         )
         if fampay_set:
             kb.button(text="🗑 Clear FamPay API Key", callback_data="pset_fampay_key_clear")
+        kb.button(text=f"🔑 UPI API Key: {upi_key_masked}", callback_data="pset_upi_key")
+        kb.button(text="🌐 Set UPI API URL", callback_data="pset_upi_url")
+        kb.button(text=f"🔑 USDT Cwallet Key: {cw_key_masked}", callback_data="pset_cwallet_key")
+        kb.button(text="🌐 Set Cwallet API URL", callback_data="pset_cwallet_url")
         kb.button(text="⬅️ Admin Panel", callback_data="admin_refresh")
         kb.button(text="❌ Close", callback_data="pset_close")
-        kb.adjust(2, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1)
+        kb.adjust(2, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1, 1, 2, 2)
         return kb
 
     async def show_payment_settings(target, state: FSMContext | None = None, edit=False):
@@ -2323,6 +2362,10 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         configured_count = len(get_usdt_networks(settings_col))
         manual_qr_status = "Set ✅" if settings.get("manual_upi_qr_file_id") else "Not set ❌"
         fampay_masked, fampay_source, fampay_set = fampay_settings.status(settings_col)
+        upi_key_masked, upi_key_src, _upi_key_set = gateway_settings.status("upi_api_key", settings_col)
+        upi_url_masked, _src, _ = gateway_settings.status("upi_api_url", settings_col)
+        cw_key_masked, cw_key_src, _cw_key_set = gateway_settings.status("cwallet_api_key", settings_col)
+        cw_url_masked, _src, _ = gateway_settings.status("cwallet_api_url", settings_col)
         text = (
             "<h2>💳 Payment Gateway Control Center</h2>"
             "<blockquote>⚡ <b>Automated Gateways</b><br>"
@@ -2340,6 +2383,11 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"• <b>API Key:</b> <code>{escape(fampay_masked)}</code> · "
             f"<code>{escape(fampay_source)}</code><br>"
             f"• <b>UPI ID:</b> <code>{escape(FAMPAY_UPI)}</code></blockquote>"
+            f"<blockquote>🔐 <b>Gateway API Keys</b><br>"
+            f"• <b>UPI Key:</b> <code>{escape(upi_key_masked)}</code> · <code>{escape(upi_key_src)}</code><br>"
+            f"• <b>UPI URL:</b> <code>{escape(upi_url_masked)}</code><br>"
+            f"• <b>Cwallet Key:</b> <code>{escape(cw_key_masked)}</code> · <code>{escape(cw_key_src)}</code><br>"
+            f"• <b>Cwallet URL:</b> <code>{escape(cw_url_masked)}</code></blockquote>"
             "<p>🎛️ <i>Tap any switch below to toggle gateways or configure deposit details:</i></p>"
         )
         kb = _settings_kb(settings)
@@ -2673,6 +2721,108 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             return
         await show_payment_settings(cq.message, state=state, edit=True)
         await cq.answer("FamPay API key cleared")
+
+    # ---- UPI / Cwallet gateway credentials (admin panel only) ----
+    async def _gateway_prompt(cq: CallbackQuery, state: FSMContext, field: str):
+        if not is_admin(cq.from_user.id):
+            await cq.answer("Not authorized.", show_alert=True)
+            return
+        await state.clear()
+        title, hint = GATEWAY_PROMPTS[field]
+        masked, source, _is_set = gateway_settings.status(field, settings_col)
+        extra = (
+            "It is stored in the bot database, applied immediately and shown only as "
+            "the last 4 characters."
+            if field in gateway_settings.KEY_FIELDS
+            else "It is stored in the bot database and applied immediately."
+        )
+        prompt = await cq.message.answer(
+            f"{title}\n\n"
+            f"Current: <code>{escape(masked)}</code> (<code>{escape(source)}</code>)\n\n"
+            f"{hint}\n{extra}\n\n"
+            "Send <code>clear</code> to remove the panel value.",
+            parse_mode="HTML",
+            reply_markup=_back_kb("pset_back").as_markup(),
+        )
+        await state.update_data(last_msg=prompt.message_id)
+        await state.set_state(GATEWAY_STATES[field])
+        await cq.answer()
+
+    async def _gateway_save(message: Message, state: FSMContext, field: str):
+        if not is_admin(message.from_user.id):
+            return
+        data = await state.get_data()
+        raw = (message.text or "").strip()
+        secret = field in gateway_settings.KEY_FIELDS
+        if secret:
+            await _delete_message(message)      # never leave a raw key in the chat
+        await _delete_saved_prompt(message.chat.id, data)
+        try:
+            if raw.lower() in {"clear", "-", "remove", "delete"}:
+                await asyncio.to_thread(
+                    gateway_settings.clear_value, field, settings_col, message.from_user.id
+                )
+                saved = "cleared"
+            else:
+                await asyncio.to_thread(
+                    gateway_settings.set_value, field, raw, settings_col, message.from_user.id
+                )
+                saved = "saved"
+        except ValueError as exc:
+            prompt = await message.answer(
+                f"❌ {escape(str(exc))}\n\nSend the value again, or tap Back to cancel.",
+                parse_mode="HTML",
+                reply_markup=_back_kb("pset_back").as_markup(),
+            )
+            await state.update_data(last_msg=prompt.message_id)
+            return
+        except Exception as exc:  # pragma: no cover - DB hiccup
+            logger.warning("Gateway setting %s save failed: %r", field, exc)
+            prompt = await message.answer(
+                "❌ Could not save that value. Please try again.",
+                reply_markup=_back_kb("pset_back").as_markup(),
+            )
+            await state.update_data(last_msg=prompt.message_id)
+            return
+        label = gateway_settings.FIELDS[field]
+        await message.answer(
+            f"✅ <b>{escape(label)} {saved}.</b> "
+            "Deposits will use the new value right away.",
+            parse_mode="HTML",
+        )
+        await show_payment_settings(message, state=state, edit=False)
+
+    @dp.callback_query(F.data == "pset_upi_key")
+    async def pset_upi_key(cq: CallbackQuery, state: FSMContext):
+        await _gateway_prompt(cq, state, "upi_api_key")
+
+    @dp.message(StateFilter(RechargeState.admin_upi_key))
+    async def admin_upi_key(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "upi_api_key")
+
+    @dp.callback_query(F.data == "pset_upi_url")
+    async def pset_upi_url(cq: CallbackQuery, state: FSMContext):
+        await _gateway_prompt(cq, state, "upi_api_url")
+
+    @dp.message(StateFilter(RechargeState.admin_upi_url))
+    async def admin_upi_url(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "upi_api_url")
+
+    @dp.callback_query(F.data == "pset_cwallet_key")
+    async def pset_cwallet_key(cq: CallbackQuery, state: FSMContext):
+        await _gateway_prompt(cq, state, "cwallet_api_key")
+
+    @dp.message(StateFilter(RechargeState.admin_cwallet_key))
+    async def admin_cwallet_key(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "cwallet_api_key")
+
+    @dp.callback_query(F.data == "pset_cwallet_url")
+    async def pset_cwallet_url(cq: CallbackQuery, state: FSMContext):
+        await _gateway_prompt(cq, state, "cwallet_api_url")
+
+    @dp.message(StateFilter(RechargeState.admin_cwallet_url))
+    async def admin_cwallet_url(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "cwallet_api_url")
 
     @dp.callback_query(F.data == "pset_manual_upi_name")
     async def pset_manual_upi_name(cq: CallbackQuery, state: FSMContext):

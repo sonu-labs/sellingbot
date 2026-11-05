@@ -141,6 +141,8 @@ from aiogram.fsm.storage.base import StorageKey  # noqa: E402
 from aiogram.fsm.storage.memory import MemoryStorage  # noqa: E402
 
 import bot as bot_module  # noqa: E402
+import auto_pay  # noqa: E402
+import gateway_settings  # noqa: E402
 from test_allapps_and_server4 import FakeMessage  # noqa: E402
 
 ADMIN_ID = 9999
@@ -347,6 +349,50 @@ async def main():
     assert blocked_gw.toasts and "api key" in (blocked_gw.toasts[0][0] or "").lower(), blocked_gw.toasts
     print("FAMPAY GUARD OK")
 
+    # 16. UPI + USDT (Cwallet) gateway keys are editable from the payment panel.
+    upi_prompt = await invoke_callback("pset_upi_key")
+    assert "UPI API Key" in upi_prompt.message.answers[-1].text
+    saved_upi = await invoke_message("panel-upi-key-778899", handler_name="admin_upi_key")
+    assert saved_upi.answers, "no UPI key confirmation"
+    stored = gateway_settings.get_settings(bot_module.settings_col, use_cache=False)
+    assert stored.get("upi_api_key") == "panel-upi-key-778899", stored
+    masked_upi, src_upi, set_upi = gateway_settings.status("upi_api_key", bot_module.settings_col)
+    assert set_upi and src_upi == "panel" and masked_upi.endswith("8899"), (masked_upi, src_upi)
+    assert "panel-upi" not in masked_upi
+    assert auto_pay.upi_credentials()[0] == "panel-upi-key-778899"
+    print("UPI KEY SET OK", masked_upi, src_upi)
+
+    await invoke_callback("pset_upi_url")
+    saved_url = await invoke_message("https://upi.example.com/pay", handler_name="admin_upi_url")
+    assert saved_url.answers, "no UPI URL confirmation"
+    assert auto_pay.upi_credentials()[1] == "https://upi.example.com/pay"
+    bad_url = await invoke_callback("pset_cwallet_url")
+    rejected_url = await invoke_message("not-a-url", handler_name="admin_cwallet_url")
+    assert "❌" in rejected_url.answers[-1].text, rejected_url.answers[-1].text
+    print("UPI URL SET OK")
+
+    await invoke_callback("pset_cwallet_key")
+    saved_cw = await invoke_message("panel-cwallet-key-4455", handler_name="admin_cwallet_key")
+    assert saved_cw.answers, "no Cwallet key confirmation"
+    cw_key, cw_url = auto_pay.cwallet_credentials()
+    assert cw_key == "panel-cwallet-key-4455", cw_key
+    masked_cw = gateway_settings.status("cwallet_api_key", bot_module.settings_col)[0]
+    assert masked_cw.endswith("4455") and "panel-cwallet" not in masked_cw
+    print("CWALLET KEY SET OK", masked_cw, cw_url)
+
+    # The panel must show the masked values, never the full keys.
+    panel = await invoke_callback("pset_back")
+    assert "panel-upi-key" not in (panel.message.text or ""), panel.message.text
+    assert "panel-cwallet-key" not in (panel.message.text or ""), panel.message.text
+    assert "8899" in panel.message.text, panel.message.text
+    print("GATEWAY MASK OK")
+
+    await invoke_callback("pset_upi_key")          # re-open the prompt to enter the state
+    cleared_upi = await invoke_message("clear", handler_name="admin_upi_key")
+    assert cleared_upi.answers, "no UPI clear confirmation"
+    assert not gateway_settings.get_settings(bot_module.settings_col, use_cache=False).get("upi_api_key")
+    print("GATEWAY CLEAR OK")
+
     # 13. Server 2: an OTP must always produce a sales-channel + admin log.
     #     (This used to die on an undefined `inr_price`, so nothing was sent.)
     sent = []
@@ -429,7 +475,12 @@ async def main():
             assert bot_module.SALES in channels, channels
             assert bot_module.ADMINLOG in channels, channels
             assert seen_user[0] is not None and seen_user[0].id == ADMIN_ID
+            # Buy Again lives on the OTP screen, never on the success screen.
+            otp_buttons = [b.callback_data for row in call.message.reply_markup.inline_keyboard
+                           for b in row if getattr(b, "callback_data", None)]
+            assert any(str(cb).startswith("s2_again:") for cb in otp_buttons), otp_buttons
             print("S2 OTP HANDLER LOG OK", channels)
+            print("S2 BUY AGAIN ON OTP OK", otp_buttons)
 
             # 15. History path: s2_code must log too (it never did before).
             sent.clear()
@@ -442,6 +493,49 @@ async def main():
             bot_module.s2_request_code = original_request
     finally:
         bot_module.bot.send_message = original_send
+
+    # 17. One "Accept & Buy" tap can only ever create one order.  Two updates
+    #     for a double tap used to buy two numbers (real money, no log).
+    bought = []
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def _slow_impl(cq, code, usd_price):
+        bought.append(code)
+        started.set()
+        await release.wait()
+        return True
+
+    original_impl = bot_module._s2_buy_number_impl
+    bot_module._s2_buy_number_impl = _slow_impl
+    bot_module._s2_buy_inflight.clear()
+    bot_module._s2_buy_last_success.clear()
+    try:
+        first = asyncio.create_task(invoke_callback("srv2_buy:22:0.5000", user_id=ADMIN_ID))
+        await started.wait()
+        while not bought:
+            await asyncio.sleep(0)
+        second = await invoke_callback("srv2_buy:22:0.5000", user_id=ADMIN_ID)
+        assert len(bought) == 1, bought
+        assert second.toasts and "processing" in second.toasts[0][0].lower(), second.toasts
+        release.set()
+        await first
+        assert len(bought) == 1, bought
+
+        # A stale "did it work?" tap on the same country is swallowed too.
+        stale = await invoke_callback("srv2_buy:22:0.5000", user_id=ADMIN_ID)
+        assert len(bought) == 1, bought
+        assert stale.toasts and "just bought" in stale.toasts[0][0].lower(), stale.toasts
+
+        # Another user is never blocked by this purchase.
+        other = await invoke_callback("srv2_buy:22:0.5000", user_id=ADMIN_ID + 1)
+        assert len(bought) == 2, bought
+        assert other
+        print("S2 BUY GUARD OK", bought)
+    finally:
+        bot_module._s2_buy_number_impl = original_impl
+        bot_module._s2_buy_inflight.clear()
+        bot_module._s2_buy_last_success.clear()
+        release.set()
 
     print("PANEL OK")
 

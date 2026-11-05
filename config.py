@@ -73,6 +73,11 @@ FAMPAY_API_KEY = _getenv("FAMPAY_API_KEY")
 FAMPAY_VERIFY_API_URL = _getenv(
     "FAMPAY_VERIFY_API_URL", "https://fampay.rulebreaker.cc/api/v1/payment/verify"
 )
+# UPI + USDT (Cwallet) gateway keys: primary source is Admin -> 💳 Payment
+# Settings (stored in MongoDB, see gateway_settings.py).  These env values are
+# only the optional fallback and are applied when the panel has no value.
+CWALLET_API_KEY = _getenv("CWALLET_API_KEY")
+CWALLET_API_URL = _getenv("CWALLET_API_URL", "https://cwallet.rulebreaker.cc")
 OXAPAY_API_KEY = _getenv("OXAPAY_API_KEY")
 BINANCE_PAY_ID = _getenv("BINANCE_PAY_ID")
 BINANCE_QR_URL = _getenv("BINANCE_QR_URL")
