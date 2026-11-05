@@ -230,6 +230,21 @@ class Server2BuyGuardTests(unittest.TestCase):
         self.assertIn("Number Not Issued", body)
         self.assertIn("No balance was deducted", body)
 
+    def test_failure_card_hides_api_balance_and_asks_for_support(self):
+        body = function_body(self.src, "_s2_buy_number_impl")
+        # The buyer never learns that a provider balance/API broke.
+        self.assertNotIn("Balance is low", body)
+        self.assertNotIn("API Balance", body)
+        self.assertEqual(body.count("S2_PURCHASE_FAILED_TEXT"), 2)
+        self.assertIn("Contact Support", body)
+
+        start = self.src.index("S2_PURCHASE_FAILED_TEXT = (")
+        const = self.src[start:self.src.index("\n)", start)].lower()
+        self.assertIn("purchase failed", const)
+        self.assertIn("contact support", const)
+        for leak in ("balance", "api", "provider", "stock", "server"):
+            self.assertNotIn(leak, const, const)
+
     def test_buy_again_was_removed_from_the_success_screen(self):
         body = function_body(self.src, "_s2_buy_number_impl")
         self.assertNotIn("Buy Again", body)

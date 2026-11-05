@@ -2090,6 +2090,13 @@ import re
 # after a successful buy swallows the "did it work?" second tap.
 S2_BUY_LOCK_SECONDS = 40
 S2_BUY_COOLDOWN_SECONDS = 12
+# Shown to the buyer for every Server 2 failure.  Provider balances, API
+# status and stock problems are admin-only information, so the user only ever
+# reads "purchase failed — contact support".
+S2_PURCHASE_FAILED_TEXT = (
+    "❌ <b>Purchase Failed</b>\n\n"
+    "Please contact support."
+)
 _s2_buy_inflight: dict[int, float] = {}
 _s2_buy_last_success: dict[tuple, float] = {}
 
@@ -2215,10 +2222,17 @@ async def _s2_buy_number_impl(cq: CallbackQuery, code: str, usd_price: float) ->
     
     is_ok, active_api = await check_s2_api_balance()
     if not is_ok:
+        # Admins get the real reason; the buyer must never see provider
+        # balance / API state — only "purchase failed, contact support".
         try: await bot.send_message(ADMINLOG, f"🚨 <b>CRITICAL ALERT:</b> Server 2 API (<code>{active_api.upper()}</code>) Balance is LOW or ZERO!")
         except Exception: pass
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back", callback_data="buy_server2:0")]])
-        await status_msg.edit_text("❌ <b>Failed to purchase. Server API Balance is low.</b>", parse_mode="HTML", reply_markup=kb)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="👨‍💻 Contact Support", url=f"https://t.me/{SUPPORT}")],
+            [InlineKeyboardButton(text="🔙 Back", callback_data="buy_server2:0")],
+        ])
+        await status_msg.edit_text(
+            S2_PURCHASE_FAILED_TEXT, parse_mode="HTML", reply_markup=kb
+        )
         return False
     
     phone_number = None
@@ -2275,8 +2289,11 @@ async def _s2_buy_number_impl(cq: CallbackQuery, code: str, usd_price: float) ->
             last_error = f"Network Error: {e}"
 
     if not phone_number:
-        kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back", callback_data="buy_server2:0")]])
-        await status_msg.edit_text("❌ <b>Purchase failed.</b>\n\nPlease try again later.", parse_mode="HTML", reply_markup=kb)
+        kb = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="👨‍💻 Contact Support", url=f"https://t.me/{SUPPORT}")],
+            [InlineKeyboardButton(text="🔙 Back", callback_data="buy_server2:0")],
+        ])
+        await status_msg.edit_text(S2_PURCHASE_FAILED_TEXT, parse_mode="HTML", reply_markup=kb)
         # Nothing was bought and nothing was charged here, but a run of failures
         # means a broken provider key — the admins need the real reason.
         try:
