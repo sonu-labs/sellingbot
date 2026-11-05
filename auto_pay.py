@@ -13,6 +13,7 @@ from config import (
     BINANCE_API_KEY, BINANCE_SECRET,
 )
 import fampay_settings
+import gateway_settings
 
 try:
     import config as _config
@@ -36,11 +37,31 @@ logger = logging.getLogger("AutoPay")
 
 
 # ================= UPI Gateway (jackdev.tech) =================
+def upi_credentials():
+    """Current ``(api_key, api_url)`` — admin panel first, env fallback."""
+    try:
+        return gateway_settings.resolve_credentials("upi_api_key", "upi_api_url")
+    except Exception:  # pragma: no cover - never break a deposit here
+        return str(UPI_API_KEY or ""), str(UPI_API_URL or "")
+
+
+def cwallet_credentials():
+    """Current ``(api_key, api_url)`` for the Cwallet USDT gateway."""
+    try:
+        return gateway_settings.resolve_credentials("cwallet_api_key", "cwallet_api_url")
+    except Exception:  # pragma: no cover
+        return str(CWALLET_API_KEY or ""), str(CWALLET_API_URL or "")
+
+
 def create_upi_invoice(amount: float):
     """Create a UPI order. Returns dict with success/order_id/qr_url or error."""
-    payload = {"api_key": UPI_API_KEY, "action": "create", "amount": amount}
+    api_key, api_url = upi_credentials()
+    if not api_key:
+        logger.error("UPI gateway key is not set (admin panel / env)")
+        return {"success": False, "error": "UPI gateway is temporarily unavailable"}
+    payload = {"api_key": api_key, "action": "create", "amount": amount}
     try:
-        res = requests.post(UPI_API_URL, json=payload, timeout=20).json()
+        res = requests.post(api_url, json=payload, timeout=20).json()
         order_id = res.get("order_id")
         qr_url = res.get("qr_url")
         if not order_id or not qr_url:
@@ -53,9 +74,13 @@ def create_upi_invoice(amount: float):
 
 def verify_upi_invoice(order_id: str):
     """Verify a UPI order. Returns True if paid."""
-    payload = {"api_key": UPI_API_KEY, "action": "verify", "order_id": order_id}
+    api_key, api_url = upi_credentials()
+    if not api_key:
+        logger.error("UPI gateway key is not set (admin panel / env)")
+        return False
+    payload = {"api_key": api_key, "action": "verify", "order_id": order_id}
     try:
-        res = requests.post(UPI_API_URL, json=payload, timeout=20).json()
+        res = requests.post(api_url, json=payload, timeout=20).json()
         return bool(res.get("status") == "success" or res.get("paid") is True)
     except Exception as e:
         logger.error(f"UPI verify error: {e}")
@@ -223,12 +248,13 @@ def verify_cwallet_payment(
             "message": "Transaction ID is required",
         }
 
-    if not CWALLET_API_KEY:
-        logger.error("Cwallet API key is not configured")
+    cwallet_key, cwallet_url = cwallet_credentials()
+    if not cwallet_key:
+        logger.error("Cwallet API key is not set (admin panel / env)")
         return {
             "success": False,
             "received": False,
-            "message": "Cwallet API key is not configured",
+            "message": "Cwallet verification is temporarily unavailable",
         }
 
     payload = {"transaction_id": transaction_id}
@@ -238,11 +264,11 @@ def verify_cwallet_payment(
         payload["expected_amount"] = expected_amount
 
     headers = {
-        "Authorization": f"Bearer {CWALLET_API_KEY}",
+        "Authorization": f"Bearer {cwallet_key}",
         "Content-Type": "application/json",
         "Accept": "application/json",
     }
-    url = f"{CWALLET_API_URL}/api/v1/payment/verify"
+    url = f"{str(cwallet_url).rstrip('/')}/api/v1/payment/verify"
 
     try:
         response = requests.post(url, headers=headers, json=payload, timeout=20)

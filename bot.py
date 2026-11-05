@@ -106,6 +106,7 @@ from perf_cache import cached_db
 from command_screens import open_screen, OPENING_SERVICE
 import sales_log
 import fampay_settings
+import gateway_settings
 
 # ================= MongoDB Setup =================
 # PyMongo is synchronous: every read blocks the whole event loop (and every
@@ -137,6 +138,7 @@ settings_col = db["settings"]
 # The FamPay API key is admin-panel managed (Admin -> Payment Settings); the
 # shared settings collection is bound here so every caller resolves one value.
 fampay_settings.bind(settings_col)
+gateway_settings.bind(settings_col)
 store_col = db["store_products"]
 s3_catalog = db["server3_catalog"]
 
@@ -2081,16 +2083,133 @@ import time
 import re
 
 # --- PURCHASE EXECUTION (SERVER 2) ---
+# Every ``srv2_buy:`` tap spends real money at the provider.  Two updates can
+# arrive for one double tap (and a stale keyboard can be tapped again), so the
+# purchase is single-shot per user: an in-flight lock blocks the duplicate tap
+# while the first order is still being created, and a short cooldown right
+# after a successful buy swallows the "did it work?" second tap.
+S2_BUY_LOCK_SECONDS = 40
+S2_BUY_COOLDOWN_SECONDS = 12
+_s2_buy_inflight: dict[int, float] = {}
+_s2_buy_last_success: dict[tuple, float] = {}
+
+
+def _s2_buy_guard_acquire(user_id):
+    """Claim the purchase slot for ``user_id``.
+
+    Returns ``None`` when the caller may buy, otherwise ``"busy"`` (a purchase
+    is already running for this user) or ``"cooldown"`` (the same country was
+    bought moments ago).
+    """
+    now = time.monotonic()
+    for uid, started in list(_s2_buy_inflight.items()):
+        if now - started > S2_BUY_LOCK_SECONDS:
+            _s2_buy_inflight.pop(uid, None)
+    for key, finished in list(_s2_buy_last_success.items()):
+        if now - finished > S2_BUY_COOLDOWN_SECONDS:
+            _s2_buy_last_success.pop(key, None)
+    if user_id in _s2_buy_inflight:
+        return "busy"
+    _s2_buy_inflight[user_id] = now
+    return None
+
+
+def _s2_buy_guard_in_cooldown(user_id, country) -> bool:
+    finished = _s2_buy_last_success.get((user_id, str(country)))
+    return finished is not None and time.monotonic() - finished <= S2_BUY_COOLDOWN_SECONDS
+
+
+def _s2_buy_guard_release(user_id, country=None, success: bool = False) -> None:
+    _s2_buy_inflight.pop(user_id, None)
+    if success and country is not None:
+        _s2_buy_last_success[(user_id, str(country))] = time.monotonic()
+
+
+async def s2_log_number_purchase(user_id, number, *, order_doc=None, user=None,
+                                 balance=None) -> bool:
+    """Post the "number bought" line to the admin log the moment money is spent.
+
+    The public sales card is only sent when the login code arrives, so without
+    this an admin had no way to see a purchase that never produced a code.
+    """
+    doc = order_doc or {}
+    name = getattr(user, "username", None)
+    if not name and isinstance(user, dict):
+        name = user.get("username")
+    handle = f"@{escape(str(name))}" if name else f"User {user_id}"
+    price = doc.get("price")
+    try:
+        price_txt = f"₹{float(price):.2f}"
+    except (TypeError, ValueError):
+        price_txt = "—"
+    bal_txt = f"₹{float(balance):.2f}" if isinstance(balance, (int, float)) else "—"
+    text = (
+        "<h2>🛒 Number Purchased — Server 2</h2>"
+        f"<blockquote>👤 <b>User:</b> {handle} · <a href=\"tg://user?id={user_id}\">{user_id}</a><br>"
+        f"🌍 <b>Country:</b> {escape(str(doc.get('country') or 'Unknown'))}<br>"
+        f"📞 <b>Number:</b> <code>{escape(str(number))}</code><br>"
+        f"🏷️ <b>Price:</b> <code>{price_txt}</code><br>"
+        f"💰 <b>Balance Left:</b> <code>{bal_txt}</code><br>"
+        "⏳ <i>Waiting for the login code.</i></blockquote>"
+    )
+    try:
+        await bot.send_message(
+            ADMINLOG,
+            text,
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(text="USER ID", url=f"tg://openmessage?user_id={user_id}"),
+            ]]),
+        )
+        return True
+    except Exception as exc:
+        logger.error("S2 purchase alert failed for %s (user %s): %r", number, user_id, exc)
+        return False
+
+
 @dp.callback_query(F.data.startswith("srv2_buy:"))
 async def srv2_buy_number(cq: CallbackQuery):
     code = cq.data.split(":")[1]
     usd_price = float(cq.data.split(":")[2])
     user_id = cq.from_user.id
+
+    blocked = _s2_buy_guard_acquire(user_id)
+    if blocked:
+        return await cq.answer(
+            "⏳ Your previous purchase is still processing. Please wait a moment.",
+            show_alert=True,
+        )
+    if _s2_buy_guard_in_cooldown(user_id, code):
+        _s2_buy_guard_release(user_id)
+        return await cq.answer(
+            "⏳ You just bought this country. Check History before buying again.",
+            show_alert=True,
+        )
+
+    bought = False
+    try:
+        bought = await _s2_buy_number_impl(cq, code, usd_price)
+    except Exception as exc:
+        logger.error("S2 buy crashed for user %s: %r", user_id, exc)
+        try:
+            await cq.answer("❌ Purchase could not be completed. No money was deducted.",
+                            show_alert=True)
+        except Exception:
+            pass
+        return
+    finally:
+        _s2_buy_guard_release(user_id, country=code, success=bought)
+
+
+async def _s2_buy_number_impl(cq: CallbackQuery, code: str, usd_price: float) -> bool:
+    """Create one Server 2 order. Returns True only when a number was bought."""
+    user_id = cq.from_user.id
     user = get_or_create_user(user_id, cq.from_user.username)
     inr_price = apply_user_discount(usd_price * USD_TO_INR, user)
-    
+
     if user.get("balance", 0.0) < inr_price:
-        return await cq.answer("❌ Insufficient Balance! Please recharge.", show_alert=True)
+        await cq.answer("❌ Insufficient Balance! Please recharge.", show_alert=True)
+        return False
         
     status_msg = await cq.message.edit_text("⏳ <i>Purchasing number... Waiting for response (Please do not click anything)...</i>", parse_mode="HTML")
     
@@ -2099,7 +2218,8 @@ async def srv2_buy_number(cq: CallbackQuery):
         try: await bot.send_message(ADMINLOG, f"🚨 <b>CRITICAL ALERT:</b> Server 2 API (<code>{active_api.upper()}</code>) Balance is LOW or ZERO!")
         except Exception: pass
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back", callback_data="buy_server2:0")]])
-        return await status_msg.edit_text("❌ <b>Failed to purchase. Server API Balance is low.</b>", parse_mode="HTML", reply_markup=kb)
+        await status_msg.edit_text("❌ <b>Failed to purchase. Server API Balance is low.</b>", parse_mode="HTML", reply_markup=kb)
+        return False
     
     phone_number = None
     order_hash = "None"
@@ -2156,24 +2276,63 @@ async def srv2_buy_number(cq: CallbackQuery):
 
     if not phone_number:
         kb = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="🔙 Back", callback_data="buy_server2:0")]])
-        return await status_msg.edit_text(f"❌ <b>Purchase failed.</b>\n\nPlease try again later.", parse_mode="HTML", reply_markup=kb)
-        
+        await status_msg.edit_text("❌ <b>Purchase failed.</b>\n\nPlease try again later.", parse_mode="HTML", reply_markup=kb)
+        # Nothing was bought and nothing was charged here, but a run of failures
+        # means a broken provider key — the admins need the real reason.
+        try:
+            await bot.send_message(
+                ADMINLOG,
+                "<h2>⚠️ Number Not Issued</h2>"
+                f"<blockquote>👤 <b>User:</b> <code>{user_id}</code><br>"
+                f"🌍 <b>Country code:</b> <code>{escape(str(code))}</code><br>"
+                f"📝 <b>Reason:</b> <code>{escape(str(last_error))[:300]}</code></blockquote>"
+                "<p><i>No balance was deducted.</i></p>",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+        return False
+
     new_balance = user.get("balance", 0.0) - inr_price
     users_col.update_one({"_id": user_id}, {"$set": {"balance": new_balance}})
     country_display_name = get_country_name(code)
 
-    orders_col.insert_one({
+    order_doc = {
         "user_id": user_id, "country": country_display_name, "number": phone_number,
         "price": inr_price, "server": 2, "status": "purchased", "created_at": datetime.now(timezone.utc),
         # Kept so History can re-fetch the login code later while the session lives.
         "hash": order_hash, "api": active_api, "country_code": code,
-    })
-    
+        "public_logged": False,
+    }
+    try:
+        orders_col.insert_one(order_doc)
+    except Exception as exc:
+        # The provider already charged us, so the admins must hear about it.
+        logger.error("S2 order insert failed for %s (user %s): %r", phone_number, user_id, exc)
+        try:
+            await bot.send_message(
+                ADMINLOG,
+                "<h2>⚠️ Order Save Failed</h2>"
+                f"<blockquote>👤 <b>User:</b> <code>{user_id}</code><br>"
+                f"📞 <b>Number:</b> <code>{escape(str(phone_number))}</code><br>"
+                f"🏷️ <b>Price:</b> <code>₹{inr_price:.2f}</code><br>"
+                "The number was purchased but the order could not be stored.</blockquote>",
+                parse_mode="HTML",
+            )
+        except Exception:
+            pass
+
+    # Every purchase is announced to the admin log immediately — before any
+    # login code exists — so no order can ever be silently invisible.
+    await s2_log_number_purchase(
+        user_id, phone_number, order_doc=order_doc, user=cq.from_user,
+        balance=new_balance,
+    )
+
     kb = InlineKeyboardBuilder()
     intl_phone = "+" + str(phone_number).lstrip("+")
     kb.row(InlineKeyboardButton(text="📩 Get Code", callback_data=f"srv2_otp:{phone_number}:{order_hash}"),
            InlineKeyboardButton(text="📋 Copy Number", copy_text=CopyTextButton(text=intl_phone)))
-    kb.row(InlineKeyboardButton(text="♻️ Buy Again", callback_data=f"srv2_info:{code}:{usd_price:.4f}"))
     kb.row(InlineKeyboardButton(text="👨‍💻 Support", url=f"https://t.me/{SUPPORT}"))
 
     await status_msg.edit_text(
@@ -2186,6 +2345,7 @@ async def srv2_buy_number(cq: CallbackQuery):
         "<p>👇 <i>Request a login code in Telegram, then tap <b>Get Code</b> below:</i></p>",
         parse_mode="HTML", reply_markup=kb.as_markup()
     )
+    return True
 
 
 # ================= HISTORY (SERVER 2) =================
@@ -2571,11 +2731,27 @@ async def srv2_get_otp(cq: CallbackQuery):
     code, password = await s2_request_code(phone_number, order_hash, active_api, user=cq.from_user)
 
     if code:
+        # The stored order is needed for the Buy Again button (order id based),
+        # so it is loaded before the keyboard is built.
+        order_doc = None
+        try:
+            order_doc = orders_col.find_one(
+                {"number": phone_number, "user_id": cq.from_user.id, "status": "purchased"}
+            ) or orders_col.find_one({"number": phone_number, "status": "purchased"})
+        except Exception:
+            order_doc = None
+
         kb = InlineKeyboardBuilder()
         kb.row(InlineKeyboardButton(text="📋 Copy OTP", copy_text=CopyTextButton(text=str(code))),
                InlineKeyboardButton(text="📋 Copy 2FA Pass", copy_text=CopyTextButton(text=str(password))))
         kb.row(InlineKeyboardButton(text="🔄 Get New Code", callback_data=f"srv2_otp:{phone_number}:{order_hash}"))
-        
+
+        # Buy Again lives here — after the code arrived — and never on the
+        # purchase-success screen.
+        if order_doc and order_doc.get("country_code"):
+            kb.row(InlineKeyboardButton(text="♻️ Buy Again",
+                                        callback_data=f"s2_again:{order_doc.get('_id')}"))
+
         # LOGOUT BUTTON SIRF YAHAN DIKHEGA (OTP Milne ke baad)
         if active_api == "tgpva":
             kb.row(InlineKeyboardButton(text="🚪 Logout Bot Device", callback_data=f"srv2_logout:{phone_number}"))
@@ -2589,11 +2765,6 @@ async def srv2_get_otp(cq: CallbackQuery):
             parse_mode="HTML", reply_markup=kb.as_markup()
         )
         
-        order_doc = None
-        try:
-            order_doc = orders_col.find_one({"number": phone_number, "status": "purchased"})
-        except Exception:
-            order_doc = None
         await s2_send_purchase_log(
             cq.from_user.id,
             phone_number,
