@@ -6,7 +6,6 @@ Recharge (``💳 Recharge``) shows only the methods the owner finished setting u
   ``fampay.rulebreaker.cc`` exactly like the main bot;
 * **UPI Gateway** — the bot creates an order, shows the QR and verifies it;
 * **Binance Pay** — buyer submits the order id, verified from Binance;
-* **Cwallet** — buyer submits the USDT txid, verified from Cwallet;
 * **OxaPay** — all-crypto invoice, verified automatically;
 * **Manual UPI** — owner approves by hand.
 
@@ -40,7 +39,6 @@ from clone_core import (
     credit_balance,
     money,
     reason_short,
-    set_clone_api_base,
     set_clone_api_key,
     update_clone_settings,
     usdt_to_inr,
@@ -65,7 +63,7 @@ AUTO_CHECK_DELAY = 20          # seconds before the first automatic re-check
 AUTO_CHECK_TRIES = 6           # how many times the bot re-checks a crypto invoice
 
 MANUAL_METHODS = {"manual_upi"}
-AUTO_METHODS = {"fampay", "upi_gateway", "binance", "cwallet", "oxapay"}
+AUTO_METHODS = {"fampay", "upi_gateway", "binance", "oxapay"}
 
 
 # ==========================================================================
@@ -163,13 +161,6 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             await state.set_state(states.pay_reference)
             await state.update_data(provider="binance")
             await app.show(cq.message, ui.binance_pay_text(cfg, account),
-                           ui.ask_amount_markup("cl_recharge"))
-            return await cq.answer()
-
-        if provider == "cwallet":
-            await state.set_state(states.pay_reference)
-            await state.update_data(provider="cwallet")
-            await app.show(cq.message, ui.cwallet_pay_text(cfg, account),
                            ui.ask_amount_markup("cl_recharge"))
             return await cq.answer()
 
@@ -289,7 +280,7 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             asyncio.create_task(_auto_check(app, track, "oxapay", amount, None))
             return
 
-    # ---------- reference entry (fampay / binance / cwallet) ----------
+    # ---------- reference entry (fampay / binance) ----------
     @dp.message(StateFilter(states.pay_reference))
     async def on_reference(message: Message, state: FSMContext):
         data = await state.get_data()
@@ -327,7 +318,7 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             except (TypeError, ValueError):
                 amount = 0.0
             detail = str(result.get("message") or "")
-        elif provider == "binance":
+        else:                       # binance
             result = await asyncio.to_thread(pay.verify_binance, cfg, reference)
             ok = bool(result.get("success"))
             try:
@@ -335,14 +326,6 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             except (TypeError, ValueError):
                 amount = 0.0
             detail = "Binance order not found"
-        else:                       # cwallet
-            result = await asyncio.to_thread(pay.verify_cwallet, cfg, reference)
-            ok = bool(result.get("success") and result.get("received"))
-            try:
-                amount = usdt_to_inr(float(result.get("amount") or 0))
-            except (TypeError, ValueError):
-                amount = 0.0
-            detail = str(result.get("message") or "")
 
         if not ok or amount <= 0:
             await app.notify_owner(
@@ -723,12 +706,13 @@ def register_admin_handlers(app, dp, show_home) -> None:
                           "Send the channel ID (<code>-100…</code>) or @username."),
         "admin_channel": ("🛠 Admin Log Channel",
                           "Send the channel ID (<code>-100…</code>) or @username."),
+        "updates_channel": ("✈️ Updates Channel",
+                            "Send your public @handle (for example "
+                            "<code>@mysonustore</code>) — it is printed on every card. "
+                            "Send <code>-</code> to remove it and show your bot name."),
         "api_key": ("🔑 Stock API Key",
                     "Send the main store API key (<code>TGAS…</code>). It is stored masked "
                     "and your message is deleted right after saving."),
-        "api_base": ("🌐 API Endpoint",
-                     "Send the full API URL (for example "
-                     "<code>https://host/api/v1</code>)."),
         "markup": ("📈 Profit %",
                    "Send your profit percentage (for example <code>15</code>). It is added "
                    "on top of the store price."),
@@ -741,7 +725,7 @@ def register_admin_handlers(app, dp, show_home) -> None:
     }
     FIELD_SECTION = {
         "bot_name": "business", "support": "business", "sales_channel": "business",
-        "admin_channel": "business", "api_key": "api", "api_base": "api",
+        "admin_channel": "business", "updates_channel": "business", "api_key": "api",
         "markup": "pricing", "min_deposit": "pricing", "referral_percent": "pricing",
     }
 
@@ -883,11 +867,12 @@ def register_admin_handlers(app, dp, show_home) -> None:
         try:
             if field == "api_key":
                 set_clone_api_key(app.settings_doc, raw)
-            elif field == "api_base":
-                if raw:
-                    set_clone_api_base(app.settings_doc, raw)
+            elif field == "updates_channel":
+                if not raw or raw == "-":
+                    update_clone_settings(app.settings_doc, updates_channel=None)
                 else:
-                    update_clone_settings(app.settings_doc, api_base=None)
+                    update_clone_settings(app.settings_doc,
+                                          updates_channel="@" + raw.lstrip("@"))
             elif field in {"markup", "min_deposit", "referral_percent"}:
                 value = float(re.sub(r"[^0-9.]", "", raw) or 0)
                 if value < 0:

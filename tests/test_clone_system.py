@@ -14,7 +14,7 @@ Locked in here (all English, like the main bot):
   own name and the user's real first name (never “Friend”),
 * price maths (website formula + profit %) and cheapest-first stock,
 * the sectioned owner panel (Business · API · Payments · Pricing · Settings ·
-  Statistics) with its own FamPay / UPI / Binance / Cwallet / OxaPay guides,
+  Statistics) with its own FamPay / UPI / Binance / OxaPay guides,
 * per-slot data isolation, the manual-approval recharge flow,
 * the restart notice and the “one bad clone never kills the main bot” rules.
 """
@@ -133,6 +133,13 @@ def _reset_env():
     clone.invalidate()
 
 
+def clone_collections_legacy(db, n: int) -> dict:
+    """Old per-slot naming (``clone1_users`` …) used before the owner-scoped move."""
+    prefix = f"clone{int(n)}_"
+    return {name: db[prefix + name]
+            for name in ("users", "orders", "deposits", "settings")}
+
+
 def _token(n: int) -> str:
     return f"{n}{n}{n}{n}{n}{n}{n}{n}{n}:" + chr(64 + n) * 35
 
@@ -207,10 +214,7 @@ class SlotTests(unittest.TestCase):
         self.assertNotIn("S" * 10, masked)
         self.assertEqual(clone.mask_token(None), "Not set")
 
-    def test_master_key_base_and_markup(self):
-        key = "TGAS2" + "1234567890"
-        clone.set_master_api_key(self.col, key, 1)
-        self.assertEqual(clone.master_api_key(self.col), key)
+    def test_shared_config_base_and_markup(self):
         clone.set_api_base(self.col, "https://api.example.com/api/v1/", 1)
         self.assertEqual(clone.api_base(self.col), "https://api.example.com/api/v1")
         self.assertEqual(clone.set_default_markup(self.col, "18"), 18.0)
@@ -218,9 +222,13 @@ class SlotTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             clone.set_api_base(self.col, "not-a-url")
         with self.assertRaises(ValueError):
-            clone.set_master_api_key(self.col, "short")
-        with self.assertRaises(ValueError):
             clone.set_default_markup(self.col, "abc")
+
+    def test_a_clone_can_never_borrow_the_store_api_key(self):
+        """No fallback: without his own key a clone simply cannot buy."""
+        self.assertFalse(hasattr(clone, "master_api_key"))
+        self.assertFalse(hasattr(clone, "set_master_api_key"))
+        self.assertFalse(hasattr(clone_core, "master_api_key"))
 
     def test_api_base_falls_back_to_the_developer_api(self):
         self.assertEqual(clone.api_base(self.col), developer_api.base_url())
@@ -270,6 +278,79 @@ class OneClonePerUserTests(unittest.TestCase):
         clone.assign_slot(self.col, 1, token=_token(6), owner_id=900)
         with self.assertRaises(ValueError):
             clone.assign_slot(self.col, 2, token=_token(7), owner_id=900)
+
+
+# ==========================================================================
+#  stop / disconnect / data follows the owner
+# ==========================================================================
+class StopAndDisconnectTests(unittest.TestCase):
+    def setUp(self):
+        _reset_env()
+        self.col = _Settings()
+        self.db = _Db()
+
+    def tearDown(self):
+        _reset_env()
+
+    def test_stop_only_pauses_the_bot_and_keeps_the_token(self):
+        clone.create_clone(self.col, 4242, _token(1), username="my_bot")
+        clone.save_slot(self.col, 1, enabled=False)          # what Stop does
+        cfg = clone.slot_config(self.col, 1)
+        self.assertEqual(cfg["token"], _token(1))
+        self.assertFalse(cfg["enabled"])
+        self.assertEqual(clone.owner_slot(self.col, 4242), 1)
+        self.assertTrue(cfg["owner_id"] == 4242)
+
+    def test_disconnect_removes_the_token_but_frees_the_slot(self):
+        clone.create_clone(self.col, 4242, _token(1))
+        clone.disconnect_slot(self.col, 1)
+        cfg = clone.slot_config(self.col, 1)
+        self.assertEqual(cfg["token"], "")
+        self.assertIsNone(clone.owner_slot(self.col, 4242))
+        self.assertEqual(clone.create_clone(self.col, 4242, _token(2)), 1)
+
+    def test_data_belongs_to_the_owner_not_to_the_slot(self):
+        cols = clone.clone_collections(self.db, 1, 4242)
+        self.assertIn("clone_u4242_users", self.db.cols)
+        cols["users"].insert_one({"_id": 99, "balance": 250.0})
+        cols["orders"].insert_one({"_id": "o1", "price": 50.0, "code": "123456"})
+        clone.update_clone_settings(cols["settings"], bot_name="Sonu Store", markup=15)
+
+        clone.create_clone(self.col, 4242, _token(1))
+        clone.disconnect_slot(self.col, 1)
+        slot = clone.create_clone(self.col, 4242, _token(2))   # brand-new slot
+        self.assertEqual(slot, 1)
+
+        again = clone.clone_collections(self.db, slot, 4242)
+        self.assertIs(again["users"], cols["users"])
+        self.assertEqual(again["users"].find_one({"_id": 99})["balance"], 250.0)
+        self.assertEqual(clone.clone_settings(again["settings"])["bot_name"], "Sonu Store")
+        self.assertEqual(clone.clone_settings(again["settings"])["markup"], 15)
+        stats = clone.clone_stats(self.db, slot, 4242)
+        self.assertEqual(stats["users"], 1)
+        self.assertEqual(stats["orders"], 1)
+        self.assertEqual(stats["sales"], 50.0)
+
+    def test_two_owners_never_share_collections(self):
+        first = clone.clone_collections(self.db, 1, 111)
+        second = clone.clone_collections(self.db, 2, 222)
+        self.assertIsNot(first["users"], second["users"])
+        self.assertIn("clone_u111_users", self.db.cols)
+        self.assertIn("clone_u222_users", self.db.cols)
+        first["users"].insert_one({"_id": 1, "balance": 10.0})
+        self.assertIsNone(second["users"].find_one({"_id": 1}))
+
+    def test_legacy_per_slot_data_is_migrated_once(self):
+        clone.create_clone(self.col, 777, _token(1))
+        legacy = clone_collections_legacy(self.db, 1)
+        legacy["users"].insert_one({"_id": 5, "balance": 99.0})
+        legacy["orders"].insert_one({"_id": "old-1", "price": 12.0})
+        self.assertTrue(clone.migrate_slot_data(self.db, self.col, 1))
+        owner = clone.clone_collections(self.db, 1, 777)
+        self.assertEqual(owner["users"].find_one({"_id": 5})["balance"], 99.0)
+        self.assertEqual(owner["orders"].find_one({"_id": "old-1"})["price"], 12.0)
+        # second run is a no-op (nothing copied twice)
+        self.assertFalse(clone.migrate_slot_data(self.db, self.col, 1))
 
 
 # ==========================================================================
@@ -460,7 +541,7 @@ class PaymentTests(unittest.TestCase):
         self.col = _Col()
 
     def test_every_requested_gateway_exists_with_a_guide(self):
-        for provider in ("fampay", "upi_gateway", "binance", "cwallet", "oxapay",
+        for provider in ("fampay", "upi_gateway", "binance", "oxapay",
                          "manual_upi"):
             spec = clone_pay.PROVIDERS[provider]
             self.assertTrue(spec["guide"].startswith("<h2>"), provider)
@@ -484,7 +565,7 @@ class PaymentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             clone_pay.set_payment_field(self.col, "fampay_upi", "not-a-upi")
         with self.assertRaises(ValueError):
-            clone_pay.set_payment_field(self.col, "cwallet_url", "nope")
+            clone_pay.set_payment_field(self.col, "upi_gateway_url", "nope")
         with self.assertRaises(ValueError):
             clone_pay.set_payment_field(self.col, "binance_key", "short")
         with self.assertRaises(ValueError):
@@ -515,30 +596,36 @@ class PaymentTests(unittest.TestCase):
         self.assertEqual(seen["api_key"], "OWNERKEY1")
         self.assertEqual(seen["reference"], "123456789012")
 
-    def test_cwallet_and_binance_pass_owner_credentials(self):
+    def test_binance_passes_owner_credentials(self):
         calls = {}
-        original_c = clone_pay.auto_pay.verify_cwallet_payment
         original_b = clone_pay.auto_pay.verify_binance_order
-
-        def fake_c(txid, **kwargs):
-            calls["cwallet"] = (txid, kwargs)
-            return {"success": True, "received": True, "amount": 5}
 
         def fake_b(order_id, **kwargs):
             calls["binance"] = (order_id, kwargs)
             return {"success": True, "amount": 5}
 
-        clone_pay.auto_pay.verify_cwallet_payment = fake_c
         clone_pay.auto_pay.verify_binance_order = fake_b
         try:
-            clone_pay.verify_cwallet({"cwallet_key": "CK", "cwallet_url": "https://c"}, "tx1")
             clone_pay.verify_binance({"binance_key": "BK", "binance_secret": "BS"}, "ord1")
         finally:
-            clone_pay.auto_pay.verify_cwallet_payment = original_c
             clone_pay.auto_pay.verify_binance_order = original_b
-        self.assertEqual(calls["cwallet"][1]["api_key"], "CK")
         self.assertEqual(calls["binance"][1]["api_key"], "BK")
         self.assertEqual(calls["binance"][1]["api_secret"], "BS")
+
+    def test_cwallet_is_gone_everywhere(self):
+        """Only OxaPay stays for crypto — no Cwallet address / txid flow."""
+        self.assertNotIn("cwallet", clone_pay.PROVIDERS)
+        self.assertNotIn("cwallet", clone_pay.PROVIDER_ORDER)
+        self.assertFalse(hasattr(clone_pay, "verify_cwallet"))
+        self.assertFalse(hasattr(clone_ui, "cwallet_pay_text"))
+        self.assertNotIn("cwallet_key", clone.clone_settings(self.col))
+
+    def test_oxapay_is_an_invoice_link_not_an_address(self):
+        spec = clone_pay.PROVIDERS["oxapay"]
+        self.assertEqual(spec["fields"], ["oxapay_key"])
+        for word in ("invoice", "link"):
+            self.assertIn(word, spec["guide"].lower())
+        self.assertIn("no wallet address", spec["guide"].lower())
 
     def test_oxapay_invoice_converts_inr_to_usdt(self):
         original = clone_pay.oxapay.create_invoice
@@ -626,6 +713,35 @@ class OwnerPanelTests(unittest.TestCase):
         app = self.new()
         self.assertEqual(app.bot_name(), "TGA Store 1")
 
+    def test_card_footer_uses_the_clone_bot_and_the_owner_channel(self):
+        app = self.new()
+        app.username = "my_store_bot"
+        clone.update_clone_settings(app.cols["settings"], updates_channel="@sonu_updates")
+        footer = app.card_footer()
+        self.assertIn("@my_store_bot", footer)
+        self.assertIn("@sonu_updates", footer)
+        # the main store handles can never appear in a clone
+        self.assertNotIn("TGAForu", footer)
+        self.assertNotIn("TGAStore1Bot", footer)
+
+    def test_card_footer_falls_back_to_the_bot_name(self):
+        app = self.new()
+        app.username = "my_store_bot"
+        clone.update_clone_settings(app.cols["settings"], bot_name="Sonu Store")
+        footer = app.card_footer()
+        self.assertIn("@my_store_bot", footer)
+        self.assertIn("Sonu Store", footer)
+
+    def test_public_card_carries_the_clone_footer_not_the_main_one(self):
+        app = self.new()
+        app.username = "my_store_bot"
+        clone.update_clone_settings(app.cols["settings"], updates_channel="@sonu_updates")
+        text = app.public_card(country="India", application="Telegram",
+                               number="+919876543210", code="123456", price="₹99.00")
+        self.assertIn("@my_store_bot", text)
+        self.assertIn("@sonu_updates", text)
+        self.assertNotIn("TGAForu", text)
+
     def test_owner_sets_his_own_stock_key_and_profit(self):
         app = self.new()
         key = "TGAS2" + "1234567890"
@@ -638,13 +754,36 @@ class OwnerPanelTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             clone.set_clone_api_key(app.cols["settings"], "has space")
 
-    def test_endpoint_falls_back_to_the_shared_one(self):
+    def test_endpoint_is_never_editable_by_a_clone(self):
+        """The stock endpoint is fixed — an owner can never see or change it."""
         app = self.new()
         self.assertEqual(app.endpoint(), clone.api_base(self.settings_col))
-        clone.set_clone_api_base(app.cols["settings"], "https://clone.example/api/v1/")
-        self.assertEqual(app.endpoint(), "https://clone.example/api/v1")
-        with self.assertRaises(ValueError):
-            clone.set_clone_api_base(app.cols["settings"], "nope")
+        self.assertFalse(hasattr(clone, "set_clone_api_base"))
+        self.assertNotIn("api_base", clone.clone_settings(app.cols["settings"]))
+        self.assertNotIn("api_base", clone_app.ADMIN_FIELDS)
+        api_buttons = [b.text for row in
+                       clone_ui.admin_section_markup("api", app.settings()).inline_keyboard
+                       for b in row]
+        self.assertNotIn("🌐 API Endpoint", api_buttons)
+        self.assertNotIn("api/v1", clone_ui.admin_section_text("api", app.settings(), {}))
+
+    def test_a_clone_without_a_key_shows_service_busy(self):
+        app = self.new()
+        self.assertFalse(app.has_api_key())
+        self.assertEqual(app.api_key(), "")
+        # the buyer never learns why, and is told to contact the admin
+        busy = app.public_reason("The stock API key is not set", user_id=1234)
+        self.assertIn("contact the admin", busy)
+        self.assertNotIn("API key", busy)
+        # the owner sees the real reason (only he has the panel)
+        self.assertIn("API key", app.public_reason("The stock API key is not set",
+                                                   user_id=app.owner_id))
+
+    def test_the_store_key_is_never_used_as_a_fallback(self):
+        app = self.new()
+        clone.set_api_base(self.settings_col, "https://store.example/api/v1")
+        self.assertEqual(app.api_key(), "")
+        self.assertEqual(app.endpoint(), "https://store.example/api/v1")
 
     def test_payments_section_lists_every_provider(self):
         app = self.new()
@@ -873,9 +1012,13 @@ class WiringTests(unittest.TestCase):
     def test_every_hub_action_has_a_handler(self):
         src = source()
         for callback in ("clone_home", "clone_slot:", "clone_new:", "clone_start:",
-                         "clone_stop:", "clone_del:", "clone_owner:",
-                         "clone_setkey", "clone_setbase", "clone_setmarkup"):
+                         "clone_stop:", "clone_del:", "clone_del_yes:", "clone_owner:",
+                         "clone_guide", "clone_setbase", "clone_setmarkup"):
             self.assertIn(callback, src, callback)
+        for callback in ("myclone", "myclone_new", "myclone_start", "myclone_stop",
+                         "myclone_disconnect", "myclone_disconnect_yes"):
+            self.assertIn(callback, src, callback)
+        self.assertNotIn("clone_setkey", src)
 
     def test_hub_is_admin_only(self):
         src = source()
@@ -890,11 +1033,49 @@ class WiringTests(unittest.TestCase):
         for forbidden in ("s3_catalog", "orders_col", "users_col", "db.users"):
             self.assertNotIn(forbidden, core)
 
-    def test_owner_management_stays_in_the_main_bot(self):
+    def test_user_controls_only_his_own_bot(self):
+        """A user may start / stop / disconnect *his* bot — never all clones."""
         src = source()
         user_block = src[src.index("def register_user_handlers("):src.index("__all__ = [")]
-        for forbidden in ("stop_slot(", "delete_slot(", "stop_all("):
+        for forbidden in ("stop_all(", "hub_text(", "slot_markup(", "all_slots("):
             self.assertNotIn(forbidden, user_block, forbidden)
+        # every control has to resolve the caller's own slot first
+        self.assertIn('owner_slot(settings_col, cq.from_user.id)', user_block)
+        for callback in ("myclone_start", "myclone_stop", "myclone_disconnect"):
+            self.assertIn(callback, user_block, callback)
+
+    def test_hub_has_a_guide_and_the_start_stop_disconnect_buttons(self):
+        source_text = source()
+        guide = clone.guide_text()
+        self.assertIn("How It Works", guide)
+        for step in ("BotFather", "/newbot", "API &amp; Stock", "Stop", "Disconnect"):
+            self.assertIn(step, guide, step)
+        labels = [b.text for row in clone.hub_markup(_Settings()).inline_keyboard
+                  for b in row]
+        self.assertIn("How It Works", labels)
+        self.assertNotIn("Fallback API Key", labels)
+        self.assertIn("clone_guide", source_text)
+
+    def test_mybot_screen_explains_how_to_create_and_controls_the_bot(self):
+        empty = clone.mybot_text(None, {})
+        for step in ("BotFather", "/newbot", "token", "one clone bot"):
+            self.assertIn(step, empty.lower() if step == "token" else empty, step)
+        labels = [b.text for row in clone.mybot_markup(None).inline_keyboard for b in row]
+        self.assertIn("Create My Bot", labels)
+
+        stopped = {"slot": 2, "username": "my_bot", "running": False, "token": _token(2),
+                   "owner_id": 5, "token_source": "panel", "enabled": False,
+                   "markup": None, "created_at": None}
+        text = clone.mybot_text(stopped, {"users": 3, "orders": 4, "sales": 100.0},
+                                bot_name="Sonu Store")
+        self.assertIn("Sonu Store", text)
+        self.assertIn("stopped", text)
+        labels = [b.text for row in clone.mybot_markup(stopped).inline_keyboard for b in row]
+        self.assertIn("Start Bot", labels)
+        self.assertIn("Disconnect Bot", labels)
+        running = dict(stopped, running=True)
+        labels = [b.text for row in clone.mybot_markup(running).inline_keyboard for b in row]
+        self.assertIn("Stop Bot", labels)
 
     def test_env_tokens_are_documented(self):
         env = (ROOT / "example.env").read_text(encoding="utf-8")

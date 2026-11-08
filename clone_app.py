@@ -51,7 +51,6 @@ from clone_core import (
     credit_balance,
     default_markup,
     get_or_create_clone_user,
-    master_api_key,
     money,
     reason_short,
     register_referral,
@@ -83,17 +82,18 @@ ADMIN_FIELDS: dict[str, tuple[str, str]] = {
     "support": ("👨‍💻 Support Username", "Username without @ (for example mystore_support)."),
     "sales_channel": ("📢 Sales Log Channel", "Channel ID or @username for public sales log."),
     "admin_channel": ("🛠 Admin Log Channel", "Channel ID or @username for admin alerts."),
+    "updates_channel": ("✈️ Updates Channel",
+                        "Public @handle printed on every card (empty → your bot name)."),
     "api_key": ("🔑 Stock API Key",
-                "The main store API key (TGAS…) used to buy numbers. "
-                "The message is deleted after saving."),
-    "api_base": ("🌐 API Endpoint", "Full API URL (for example https://host/api/v1)."),
+                "The API key you bought from the store (TGAS…). Without it the shop "
+                "shows “Service Busy”. The message is deleted after saving."),
     "markup": ("📈 Profit %", "Your profit added on top of the store price (for example 15)."),
     "min_deposit": ("💰 Minimum Deposit", "Minimum recharge amount in ₹."),
     "referral_percent": ("🎁 Referral %", "Commission your users earn from referred deposits."),
 }
 
 NUMERIC_FIELDS = {"markup", "min_deposit", "referral_percent"}
-CHANNEL_FIELDS = {"sales_channel", "admin_channel"}
+CHANNEL_FIELDS = {"sales_channel", "admin_channel", "updates_channel"}
 SECRET_ADMIN_FIELDS = {"api_key"}
 
 
@@ -108,8 +108,8 @@ class CloneApp:
         self.settings_col = settings_col
         self.owner_id = owner_id
         self.username = ""
-        self.bot_title = title or "TGA Store"
-        self.cols = clone_collections(db, self.slot)
+        self.bot_title = title or "Store"
+        self.cols = clone_collections(db, self.slot, owner_id)
         self.users = self.cols["users"]
         self.orders = self.cols["orders"]
         self.deposits = self.cols["deposits"]
@@ -137,19 +137,57 @@ class CloneApp:
         return default_markup(self.settings_col) if value is None else float(value)
 
     def api_key(self) -> str:
-        own = str(self.settings().get("api_key") or "").strip()
-        return own or master_api_key(self.settings_col)
+        """Only the owner's own stock key — a clone never borrows the store key.
+
+        Without it nothing is bought, so a buyer can never spend the main store's
+        balance. He sees “Service Busy · contact the admin”, the owner gets an
+        alert to paste his key in ``/admin → 🔑 API & Stock``.
+        """
+        return str(self.settings().get("api_key") or "").strip()
+
+    def has_api_key(self) -> bool:
+        return bool(self.api_key())
 
     def endpoint(self) -> str:
-        own = str(self.settings().get("api_base") or "").strip()
-        return own or api_base(self.settings_col)
+        """Fixed store endpoint — a clone can never point anywhere else."""
+        return api_base(self.settings_col)
 
     def bot_name(self) -> str:
         cfg = self.settings()
-        return str(cfg.get("bot_name") or self.bot_title or "TGA Store").strip()
+        return str(cfg.get("bot_name") or self.bot_title or "Store").strip()
+
+    def card_footer(self) -> str:
+        """`• ✈️ @this_bot || @owner_updates_channel` for every public card.
+
+        The handle always belongs to *this* clone — never to the main store.
+        When the owner has not set an updates channel the card shows the clone's
+        own store name instead of a handle.
+        """
+        from rich_messages import tg_icon
+
+        cfg = self.settings()
+        username = str(self.username or "").lstrip("@")
+        channel = str(cfg.get("updates_channel") or "").strip().lstrip("@")
+        if not channel:
+            sales = str(cfg.get("sales_channel") or "").strip()
+            # a numeric chat id (-100…) cannot be shown as a public handle
+            if sales and not sales.lstrip("-").isdigit():
+                channel = sales.lstrip("@")
+        parts = []
+        if username:
+            parts.append(f"@{ui._esc(username)}")
+        else:
+            parts.append(ui._esc(self.bot_name()))
+        parts.append(f"@{ui._esc(channel)}" if channel else f"{ui._esc(self.bot_name())}")
+        return f"<b>• {tg_icon()} {' || '.join(parts)}</b>"
+
+    def public_card(self, **kwargs) -> str:
+        """Sales-log card with this clone's own footer."""
+        kwargs.setdefault("footer", self.card_footer())
+        return sales_log.public_card(**kwargs)
 
     def stats(self) -> dict:
-        return clone_stats(self.db, self.slot)
+        return clone_stats(self.db, self.slot, self.owner_id)
 
     def user_doc(self, from_user, *, create: bool = True) -> dict:
         if not create:
@@ -164,7 +202,8 @@ class CloneApp:
         """Raw API errors go to the owner, never to a buyer."""
         if user_id is not None and self.is_owner(user_id):
             return reason_short(message)
-        return "Service is busy right now, please try again in a moment."
+        return ("Service is busy right now — please try again in a moment or "
+                "contact the admin.")
 
     async def notify_owner(self, text: str) -> bool:
         cfg = self.settings()
@@ -584,8 +623,8 @@ class CloneApp:
             code = cq.data.split(":", 1)[1].upper()
             rows = await self.load_countries(cq)
             if rows is None:
-                return await cq.answer("Service is busy, please try again.",
-                                       show_alert=True)
+                return await cq.answer(
+                    self.public_reason("no stock", cq.from_user.id), show_alert=True)
             row = next((r for r in rows if r["code"] == code), None)
             if not row:
                 return await cq.answer("This country is not available right now.",
@@ -604,7 +643,8 @@ class CloneApp:
             user_id = cq.from_user.id
             rows = await self.load_countries(cq)
             if rows is None:
-                return await cq.answer("Service is busy, please try again.", show_alert=True)
+                return await cq.answer(
+                    self.public_reason("no stock", cq.from_user.id), show_alert=True)
             row = next((r for r in rows if r["code"] == code), None)
             if not row:
                 return await cq.answer("This country is not available right now.",
@@ -739,7 +779,7 @@ class CloneApp:
             )
             repeat = bool(order.get("public_logged"))
             if not repeat:
-                await self.log_sales(sales_log.public_card(
+                await self.log_sales(self.public_card(
                     country=order.get("country"), application="Telegram",
                     number=order.get("number"), code=code, password=password,
                     server="s2", price=money(order.get("price")),
@@ -773,8 +813,8 @@ class CloneApp:
             return await self.show(
                 target,
                 "<h2>⚠️ Service Busy</h2>"
-                "<blockquote>The stock could not be loaded. Please try again in a "
-                "moment.</blockquote>",
+                "<blockquote>The shop is temporarily unavailable. Please try again in a "
+                "few minutes or contact the admin.</blockquote>",
                 InlineKeyboardMarkup(inline_keyboard=[
                     [ui.premium_button(text="🔄 Try Again", callback_data="cl_buy"),
                      ui.premium_button(text="⬅️ Menu", callback_data="cl_home")],

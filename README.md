@@ -74,12 +74,13 @@ Premium emoji, languages, currencies).
 
 ### How a user gets one
 
-`More → 🤖 My Own Bot` (or `/mybot`) → send the @BotFather token → the bot starts
-immediately and **that user becomes its owner/admin**. Rules:
+`More → 🤖 My Own Bot` (or `/mybot`) shows the full four-step guide, then: send the
+@BotFather token → the bot starts immediately and **that user becomes its
+owner/admin**. The same screen has **▶️ Start · ⏸ Stop · 🚪 Disconnect**. Rules:
 
 * **one user = one clone bot**, and one token can never run twice;
-* the clone keeps its own data — `clone<n>_users`, `clone<n>_orders`,
-  `clone<n>_deposits`, `clone<n>_settings`; the main wallet is never touched;
+* the clone keeps its own data — `clone_u<owner>_users`, `clone_u<owner>_orders`,
+  `clone_u<owner>_deposits`, `clone_u<owner>_settings`; the main wallet is never touched;
 * the only link to the main bot is **HTTP**: the clone buys stock from the public
   Developer API with an API key its owner pastes inside his own panel.
 
@@ -111,15 +112,29 @@ cheapest first, 20 per page with the `• N •` page marker.
 
 | Section | What it does |
 | --- | --- |
-| 💼 **Business** | bot name, support username, sales + admin log channels |
-| 🔑 **API & Stock** | the owner's own Developer API key and endpoint (`TGAS…`, stored masked) |
-| 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · Cwallet · OxaPay · Manual UPI |
+| 💼 **Business** | bot name, support username, sales + admin log channels, public updates channel |
+| 🔑 **API & Stock** | the owner's own Developer API key (`TGAS…`, stored masked) — the endpoint is fixed and never shown |
+| 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · OxaPay · Manual UPI |
 | 🏷 **Pricing** | profit %, minimum deposit, referral %, gift-code creation |
 | ⚙️ **Settings** | maintenance mode, gift codes, test log |
 | 📊 **Statistics** | live users, orders, sales, recharges, pending deposits, codes |
 
 Pricing: `₹ = provider USD × 1.2 × 100 × (1 + profit%/100)`; API prices are already
 marked up, so there the clone only adds `× 100 × (1 + profit%/100)`.
+
+### Public card branding (sales log)
+
+Every public card carries **only this clone's own handles**:
+
+```
+• ✈️ @your_clone_bot || @your_updates_channel
+```
+
+* the bot handle comes from `getMe` — it is never the main store's handle;
+* the updates channel is whatever the owner sets in
+  `/admin → 💼 Business → ✈️ Updates Channel`;
+* when the owner leaves it empty the card prints **his bot/store name** instead of a
+  handle. A private numeric chat id (`-100…`) is never printed.
 
 ### Payments (owner's own accounts)
 
@@ -132,13 +147,43 @@ no outside help:
 * **UPI Gateway** — key + endpoint; the bot creates the order, shows the QR and
   verifies the order id (plus a background re-check).
 * **Binance Pay** — API key + HMAC secret; the buyer sends the order id.
-* **Cwallet** — merchant API key (+ URL); the buyer sends the USDT txid.
-* **OxaPay** — merchant key; the bot creates an all-crypto invoice and re-checks it.
+* **OxaPay** — merchant key only. OxaPay never hands out a wallet address: the bot
+  creates an invoice and sends the buyer the **payment link**; he picks a coin
+  (USDT, BTC, ETH, TRX, LTC …) on that page and the invoice is re-checked
+  automatically.
 * **Manual UPI** — no API: the owner gets an Approve / Reject card for every
   request and credits the wallet by hand.
 
 Only configured providers appear in `💳 Recharge`; verified references are stored in
 the clone's own `deposits` ledger so **nothing can be credited twice**.
+
+### Stop · Disconnect · data
+
+A clone has three controls, on both sides (owner in `More → 🤖 My Own Bot`, admin
+in `Admin Panel → 🤖 Clone Bots → slot`):
+
+| Action | What happens |
+| --- | --- |
+| ▶️ **Start / Restart** | the bot starts polling its token again |
+| ⏸ **Stop** | the bot goes offline, **the token stays saved** — Start brings it back |
+| 🚪 **Disconnect** | the bot stops **and the token is removed**, freeing the slot for a new bot |
+
+A user only ever controls **his own** bot; the admin hub can do it for any clone.
+
+All clone data is stored **per owner (his Telegram id)**, not per slot:
+`clone_u<owner_id>_users|orders|deposits|settings`. So a stopped bot, a
+disconnected bot, or a brand-new bot created later with another token all resolve
+to exactly the same users, balances, orders and settings. Disconnect never wipes
+anything, and one owner's data can never be read by another owner's bot. (Older
+builds used `clone<slot>_*`; those documents are copied into the owner space once
+on the next start.)
+
+### API key: no borrowing
+
+A clone **never** uses the main store's API key. Until the owner pastes his own key
+in `🔑 API & Stock`, every buyer sees `⚠️ Service Busy — please try again or contact
+the admin`, nothing is bought, and the owner gets an alert telling him what to fix.
+The store key and the store endpoint are not visible inside a clone at all.
 
 ### Restart, crash and management
 
@@ -146,10 +191,10 @@ the clone's own `deposits` ledger so **nothing can be credited twice**.
   `✅ Bot Restarted Successfully` (never on the very first start).
 * A dead clone records the reason and only that clone stops — the main bot keeps
   running; shutdown stops all clones gracefully.
-* `Admin Panel → 🤖 Clone Bots` in the **main** bot lists every clone with its bot
-  username, owner, live status, **total users, orders, sales and recharges**, plus
-  **start / restart / stop / delete**. A masked fallback API key and the default
-  profit can also be set there for clones whose owner has not configured their own.
+* `Admin Panel → 🤖 Clone Bots` lists every clone with its bot username, owner,
+  live status and **total users, orders, sales and recharges**, plus the per-slot
+  controls above; `📖 How It Works` holds the full step-by-step guide (BotFather →
+  token → owner panel), and the default profit for new clones is set there too.
 
 ### Modules & env
 
