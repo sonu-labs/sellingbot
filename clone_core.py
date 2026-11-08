@@ -155,7 +155,6 @@ def country_rows(countries: dict, markup: Any = 0.0) -> list[dict]:
 def _defaults() -> dict:
     return {
         "_id": SETTINGS_ID,
-        "api_key": None,
         "api_base": None,
         "markup": DEFAULT_MARKUP,
         "slots": {},
@@ -198,10 +197,6 @@ def get_config(settings_col, *, cache: bool = True) -> dict:
     return doc
 
 
-def master_api_key(settings_col) -> str:
-    return str(get_config(settings_col).get("api_key") or "").strip()
-
-
 def api_base(settings_col) -> str:
     base = str(get_config(settings_col).get("api_base") or "").strip()
     return base or developer_api.base_url()
@@ -212,17 +207,6 @@ def default_markup(settings_col) -> float:
         return float(get_config(settings_col).get("markup") or DEFAULT_MARKUP)
     except (TypeError, ValueError):
         return DEFAULT_MARKUP
-
-
-def set_master_api_key(settings_col, key, admin_id=None) -> str:
-    value = validate_api_key(key)
-    settings_col.update_one(
-        {"_id": SETTINGS_ID},
-        {"$set": {"api_key": value, "updated_at": _now(), "updated_by": admin_id}},
-        upsert=True,
-    )
-    invalidate()
-    return value
 
 
 def set_api_base(settings_col, base, admin_id=None) -> str:
@@ -406,6 +390,16 @@ def delete_slot(settings_col, n: int) -> None:
     invalidate()
 
 
+def disconnect_slot(settings_col, n: int) -> None:
+    """Disconnect a clone: the token/slot disappears, the owner's data stays.
+
+    A user who disconnects can create a new bot later; it starts with exactly
+    the same users, balances, orders and settings, because all of that is keyed
+    by his Telegram id (see :func:`owner_collections`).
+    """
+    delete_slot(settings_col, n)
+
+
 def assign_slot(settings_col, n: int, *, token, owner_id, username="") -> dict:
     """Bind ``token`` to slot ``n`` for ``owner_id`` with the one-clone rule."""
     token = validate_token(token)
@@ -441,9 +435,28 @@ def create_clone(settings_col, user_id, token, *, username="") -> int:
     return int(slot)
 
 
-# ===================== per-clone collections =====================
-def clone_collections(db, n: int) -> dict:
-    """Per-clone collections — a clone never sees main-bot data."""
+# ===================== per-owner collections =====================
+def owner_collections(db, owner_id) -> dict:
+    """Collections that belong to one **owner**, not to one bot.
+
+    The data follows the Telegram id of the person who created the bot, so a
+    new token (or a stopped / disconnected bot) always finds the same users,
+    balances, orders, deposits and settings again. Nothing here is ever deleted
+    by stop or disconnect — only a live bot is taken away.
+    """
+    prefix = f"clone_u{int(owner_id)}_"
+    return {
+        "users": db[prefix + "users"],
+        "orders": db[prefix + "orders"],
+        "deposits": db[prefix + "deposits"],
+        "settings": db[prefix + "settings"],
+    }
+
+
+def clone_collections(db, n: int, owner_id=None) -> dict:
+    """Owner-scoped collections; a slot-only clone (env / no owner) stays per slot."""
+    if _as_user_id(owner_id):
+        return owner_collections(db, owner_id)
     prefix = f"clone{int(n)}_"
     return {
         "users": db[prefix + "users"],
@@ -453,14 +466,47 @@ def clone_collections(db, n: int) -> dict:
     }
 
 
-def clone_stats(db, n: int) -> dict:
+def migrate_slot_data(db, settings_col, n) -> bool:
+    """Move a legacy per-slot clone into its owner's data space (once).
+
+    Earlier builds stored everything under ``clone<n>_*``. After the move to
+    owner-scoped collections that data would look lost, so every document is
+    copied over once — balances, orders and deposits included. Idempotent: it
+    only runs while the owner's collections are still empty.
+    """
+    if db is None or settings_col is None:
+        return False
+    try:
+        owner = slot_config(settings_col, n).get("owner_id")
+        if not _as_user_id(owner):
+            return False
+        target = owner_collections(db, owner)
+        if len(list(target["users"].find({}))) or len(list(target["orders"].find({}))):
+            return False
+        prefix = f"clone{int(n)}_"
+        moved = False
+        for name, col in target.items():
+            legacy = db[prefix + name]
+            for doc in legacy.find({}):
+                if not isinstance(doc, dict) or "_id" not in doc:
+                    continue
+                col.update_one({"_id": doc["_id"]}, {"$set": dict(doc)}, upsert=True)
+                moved = True
+        if moved:
+            invalidate()
+        return moved
+    except Exception:
+        return False
+
+
+def clone_stats(db, n: int, owner_id=None) -> dict:
     """Live totals for one clone: users, orders, sales, recharges, codes."""
     stats = {"users": 0, "orders": 0, "sales": 0.0, "deposits": 0.0, "codes": 0,
              "pending_deposits": 0}
     if db is None or n is None:
         return stats
     try:
-        cols = clone_collections(db, n)
+        cols = clone_collections(db, n, owner_id)
         stats["users"] = len(list(cols["users"].find({})))
         for doc in cols["orders"].find({}):
             stats["orders"] += 1
@@ -698,7 +744,7 @@ def api_request(base: str, key: str, action: str, **params) -> dict:
     import requests
 
     if not key:
-        raise ApiError("API key is not set — open /admin → 🔑 API and add it.")
+        raise ApiError("The stock API key is not set — open /admin → 🔑 API & Stock.")
     query = {"action": action, "apiKey": key}
     query.update({k: v for k, v in params.items() if v not in (None, "")})
     try:

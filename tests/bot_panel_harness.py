@@ -486,7 +486,7 @@ async def main():
     clone_system.invalidate()
     hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
     assert "Clone Bots" in hub.message.text, hub.message.text
-    assert "Fallback API key" in hub.message.text, hub.message.text
+    assert "Fallback API key" not in hub.message.text, hub.message.text
     assert "Total users" in hub.message.text and "Total sales" in hub.message.text
     for n in (1, 2, 3):
         assert f"Clone {n}" in [b.text for row in hub.message.reply_markup.inline_keyboard
@@ -498,14 +498,14 @@ async def main():
     assert denied.toasts and "Admin only" in (denied.toasts[0][0] or ""), denied.toasts
     print("CLONE HUB GATE OK")
 
-    # master API key is stored masked, never shown in full
-    await invoke_callback("clone_setkey", user_id=ADMIN_ID)
-    saved_key = await invoke_message("TGAS2" + "9998887770", handler_name="on_api_key")
-    assert saved_key.answers, "no API key confirmation"
-    assert clone_system.master_api_key(bot_module.settings_col) == "TGAS2" + "9998887770"
+    # The store never lends its own key: a clone with no key cannot buy.
+    guide = await invoke_callback("clone_guide", user_id=ADMIN_ID)
+    assert "How It Works" in guide.message.text, guide.message.text
+    for step in ("BotFather", "/newbot", "API &amp; Stock", "Disconnect"):
+        assert step in guide.message.text, (step, guide.message.text)
     hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
-    assert "7770" in hub.message.text and "TGAS2999888" not in hub.message.text, hub.message.text
-    print("CLONE API KEY OK")
+    assert not hasattr(clone_system, "master_api_key"), "fallback key still exists"
+    print("CLONE GUIDE + NO FALLBACK KEY OK")
 
     # user side: one clone per user (no network — probe is faked)
     user_id = ADMIN_ID + 77
@@ -527,6 +527,32 @@ async def main():
     stats_hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
     assert "@user_own_bot" in stats_hub.message.text, stats_hub.message.text
     print("CLONE USER ONE-PER-USER OK")
+
+    # user controls: stop (token stays) → start → disconnect (token removed)
+    real_start = clone_system.start_slot
+
+    async def _fake_start(slot, **kwargs):
+        return True, "started"
+
+    clone_system.start_slot = _fake_start
+    try:
+        stopped = await invoke_callback("myclone_stop", user_id=user_id)
+        assert "stopped" in stopped.message.text.lower(), stopped.message.text
+        labels = [b.text for row in stopped.message.reply_markup.inline_keyboard for b in row]
+        assert "Start Bot" in labels, labels
+        assert clone_system.slot_config(bot_module.settings_col, 2)["token"], "token lost"
+        started = await invoke_callback("myclone_start", user_id=user_id)
+        assert started.toasts and "started" in (started.toasts[0][0] or ""), started.toasts
+    finally:
+        clone_system.start_slot = real_start
+    confirm = await invoke_callback("myclone_disconnect", user_id=user_id)
+    assert "Disconnect My Bot?" in confirm.message.text, confirm.message.text
+    gone = await invoke_callback("myclone_disconnect_yes", user_id=user_id)
+    assert "Create My Bot" in [b.text for row in gone.message.reply_markup.inline_keyboard
+                               for b in row], gone.message.reply_markup
+    assert clone_system.slot_config(bot_module.settings_col, 2)["token"] == "", "token kept"
+    assert clone_system.owner_slot(bot_module.settings_col, user_id) is None
+    print("CLONE USER STOP/START/DISCONNECT OK")
 
     # token validation + slot save + owner
     slot = await invoke_callback("clone_slot:1", user_id=ADMIN_ID)
@@ -788,10 +814,55 @@ async def main():
     print("CLONE UPDATES CHANNEL OK", footer.split("||")[1][:40])
 
 
-    # Each clone keeps its own data: slot 2 must not see slot 1's users.
-    other = clone_system_mod.clone_collections(bot_module.db, 2)
-    assert other["users"].find_one({"_id": ADMIN_ID}) is None, "clone data leaked between slots"
+    # Each clone keeps its own data: another owner must not see slot 1's users.
+    other = clone_system_mod.clone_collections(bot_module.db, 2, 88)
+    assert other["users"].find_one({"_id": ADMIN_ID}) is None, "clone data leaked between owners"
+    owner_cols = clone_system_mod.owner_collections(bot_module.db, ADMIN_ID)
+    assert owner_cols["users"].find_one({"_id": ADMIN_ID}), "owner data missing"
     print("CLONE DATA ISOLATION OK")
+
+    # A clone with no key of its own can never buy (no store-key fallback).
+    saved_api = clone_app_mod.api_countries
+
+    def _no_key(base, key, markup=0):
+        if not key:
+            raise clone_system_mod.ApiError("The stock API key is not set")
+        return rows
+
+    clone_app_mod.api_countries = _no_key
+    clone_system_mod.clone_settings(app.cols["settings"])
+    bot_module.settings_col.find_one({"_id": "clone_bots"})   # make sure config exists
+    assert not app.has_api_key(), app.api_key()
+    sent_clone.clear()
+    busy = await clone_invoke("cl_buy")
+    busy_text = busy.message.text or ""
+    assert "Service Busy" in busy_text, busy_text
+    assert "contact the admin" in busy_text, busy_text
+    assert "API key" not in busy_text, busy_text
+    assert any("API" in text for _c, text in sent_clone), sent_clone   # owner alerted
+    clone_app_mod.api_countries = saved_api
+    print("CLONE NO KEY -> SERVICE BUSY OK")
+
+    # Stop keeps the token, disconnect removes it — the owner's data survives.
+    balance_before = float(owner_cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    stopped = await clone_invoke("cl_admin")      # clone panel still opens
+    assert "Admin Control Panel" in stopped.message.text, stopped.message.text
+    token_before = clone_system_mod.slot_config(bot_module.settings_col, 1)["token"]
+    clone_system_mod.save_slot(bot_module.settings_col, 1, enabled=False)   # Stop
+    assert clone_system_mod.slot_config(bot_module.settings_col, 1)["token"] == token_before
+    clone_system_mod.disconnect_slot(bot_module.settings_col, 1)
+    disconnected = clone_system_mod.slot_config(bot_module.settings_col, 1)
+    assert disconnected["token"] == "", disconnected
+    after = clone_system_mod.clone_collections(bot_module.db, 1, ADMIN_ID)
+    assert float(after["users"].find_one({"_id": ADMIN_ID})["balance"]) == balance_before
+    assert clone_system_mod.clone_settings(after["settings"])["bot_name"] == "Sonu Store"
+    # ... and a brand-new bot for the same owner starts with the same data
+    clone_system_mod.create_clone(bot_module.settings_col, ADMIN_ID,
+                                  "555666777:" + "D" * 35, username="sonu_store_v2")
+    again = clone_system_mod.clone_collections(bot_module.db, 1, ADMIN_ID)
+    assert again["users"].find_one({"_id": ADMIN_ID})["balance"] == balance_before
+    assert clone_system_mod.clone_stats(bot_module.db, 1, ADMIN_ID)["users"] >= 1
+    print("CLONE STOP/DISCONNECT DATA OK", balance_before)
 
     # 13. Server 2: an OTP must always produce a sales-channel + admin log.
     #     (This used to die on an undefined `inr_price`, so nothing was sent.)

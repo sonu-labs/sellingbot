@@ -68,10 +68,12 @@ from clone_core import (  # noqa: F401  (re-exported for bot.py / tests / harnes
     credit_balance,
     default_markup,
     delete_slot,
+    disconnect_slot,
+    migrate_slot_data,
+    owner_collections,
     get_config,
     get_or_create_clone_user,
     invalidate,
-    master_api_key,
     mask_secret_key,
     mask_token,
     money,
@@ -83,7 +85,6 @@ from clone_core import (  # noqa: F401  (re-exported for bot.py / tests / harnes
     set_api_base,
     set_clone_api_key,
     set_default_markup,
-    set_master_api_key,
     slot_config,
     slot_numbers,
     token_in_use,
@@ -144,6 +145,8 @@ async def start_slot(slot: int, *, db, settings_col, admin_ids=()) -> tuple[bool
     owner_id = cfg.get("owner_id")
     if owner_id is None and admin_ids:
         owner_id = int(list(admin_ids)[0])
+    # legacy per-slot data (older builds) moves to the owner's own collections
+    migrate_slot_data(db, settings_col, slot)
     try:
         app = CloneApp(slot, token, db=db, settings_col=settings_col,
                        owner_id=owner_id, title=f"Store {slot}")
@@ -204,7 +207,7 @@ async def restore_all(*, db, settings_col, admin_ids=()) -> list[int]:
 def slot_state_text(slot: dict) -> str:
     if slot["running"]:
         return "🟢 running"
-    return "⚪ ready" if slot["token"] else "🔴 empty"
+    return "⏸ stopped" if slot["token"] else "🔴 empty"
 
 
 def _esc(value) -> str:
@@ -219,7 +222,7 @@ def hub_text(settings_col, db=None) -> str:
     totals = {"users": 0, "orders": 0, "sales": 0.0}
     lines = []
     for slot in used:
-        stats = clone_stats(db, slot["slot"])
+        stats = clone_stats(db, slot["slot"], slot["owner_id"])
         totals["users"] += stats["users"]
         totals["orders"] += stats["orders"]
         totals["sales"] += stats["sales"]
@@ -234,7 +237,6 @@ def hub_text(settings_col, db=None) -> str:
         )
     if not lines:
         lines = ["• No clone yet — a user creates one from <b>More → 🤖 My Own Bot</b>."]
-    key = str(get_config(settings_col).get("api_key") or "")
     return (
         "<h2>🤖 Clone Bots</h2>"
         "<blockquote>"
@@ -247,14 +249,11 @@ def hub_text(settings_col, db=None) -> str:
         f"🟢 <b>Running:</b> <code>{len(running)}</code><br>"
         f"👥 <b>Total users:</b> <code>{totals['users']:,}</code> · "
         f"💰 <b>Total sales:</b> <code>{money(totals['sales'])}</code><br>"
-        f"🔑 <b>Fallback API key:</b> "
-        f"<code>{_esc(mask_secret_key(key) if key else 'Not set')}</code><br>"
-        f"🌐 <b>Endpoint:</b> <code>{_esc(api_base(settings_col))}</code><br>"
         f"🏷 <b>Default profit:</b> <code>{default_markup(settings_col):g}%</code> · "
         f"🧩 <b>Slots:</b> <code>{len(slots)}</code>"
         "</blockquote>"
         "<blockquote>" + "<br>".join(lines) + "</blockquote>"
-        "<p>👇 <i>Pick a clone — start / restart / stop / delete from here:</i></p>"
+        "<p>👇 <i>Pick a clone — start / restart / stop / disconnect from here:</i></p>"
     )
 
 
@@ -271,8 +270,7 @@ def hub_markup(settings_col) -> InlineKeyboardMarkup:
                  else f"➕ Clone {slot['slot']}")
         rows.append([ui.premium_button(text=label[:28],
                                        callback_data=f"clone_slot:{slot['slot']}")])
-    rows.append([ui.premium_button(text="🔑 Fallback API Key",
-                                   callback_data="clone_setkey",
+    rows.append([ui.premium_button(text="📖 How It Works", callback_data="clone_guide",
                                    icon_custom_emoji_id=ui.API_DOCS_EMOJI_ID)])
     rows.append([ui.premium_button(text="🌐 API Endpoint", callback_data="clone_setbase")])
     rows.append([ui.premium_button(text="🏷 Default Profit %", callback_data="clone_setmarkup")])
@@ -282,8 +280,7 @@ def hub_markup(settings_col) -> InlineKeyboardMarkup:
 
 
 def slot_text(settings_col, slot: dict, db=None) -> str:
-    stats = clone_stats(db, slot["slot"])
-    key = master_api_key(settings_col)
+    stats = clone_stats(db, slot["slot"], slot["owner_id"])
     error = LAST_ERROR.get(slot["slot"])
     return (
         f"<h2>🧩 Clone #{slot['slot']}</h2>"
@@ -299,9 +296,11 @@ def slot_text(settings_col, slot: dict, db=None) -> str:
         f"👥 <b>Users:</b> <code>{stats['users']:,}</code> · "
         f"🛒 <b>Orders:</b> <code>{stats['orders']:,}</code><br>"
         f"💰 <b>Sales:</b> <code>{money(stats['sales'])}</code> · "
-        f"💳 <b>Recharges:</b> <code>{money(stats['deposits'])}</code><br>"
-        f"🔑 <b>Fallback key:</b> "
-        f"<code>{_esc(mask_secret_key(key) if key else 'Not set')}</code>"
+        f"💳 <b>Recharges:</b> <code>{money(stats['deposits'])}</code>"
+        "</blockquote>"
+        "<blockquote>"
+        "⏸ <b>Stop</b> only pauses the bot — the token stays.<br>"
+        "🚪 <b>Disconnect</b> removes the token and frees the slot for a new bot."
         "</blockquote>"
         + (f"<blockquote>⚠️ <b>Last error:</b> "
            f"<code>{_esc(error)}</code></blockquote>" if error and not slot["running"] else "")
@@ -323,9 +322,52 @@ def slot_markup(slot: dict) -> InlineKeyboardMarkup:
         actions.append(ui.premium_button(text="⏸ Stop", callback_data=f"clone_stop:{n}"))
     if actions:
         rows.append(actions)
-    rows.append([ui.premium_button(text="🗑 Delete Slot", callback_data=f"clone_del:{n}")])
+    if slot["token"]:
+        rows.append([ui.premium_button(text="🚪 Disconnect", callback_data=f"clone_del:{n}")])
     rows.append([ui.premium_button(text="⬅️ Clone Bots", callback_data="clone_home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def guide_text() -> str:
+    """Admin-facing guide: how a user gets his own store bot."""
+    return (
+        "<h2>📖 Clone Bots — How It Works</h2>"
+        "<blockquote>"
+        "<b>What a clone is</b><br>"
+        "A second store bot on the buyer's own token. He names it, prices it, keeps "
+        "his own balance and his own payment accounts — data never mixes with this "
+        "bot."
+        "</blockquote>"
+        "<blockquote>"
+        "<b>How a user creates one</b><br>"
+        "1️⃣ He opens this bot → <b>➕ More → 🤖 My Own Bot</b><br>"
+        "2️⃣ He goes to <b>@BotFather</b> → <code>/newbot</code> → name + username<br>"
+        "3️⃣ BotFather gives a token (<code>123456789:AAH…</code>) — he sends it here<br>"
+        "4️⃣ The bot starts instantly and <b>he</b> becomes its admin"
+        "</blockquote>"
+        "<blockquote>"
+        "<b>What he does inside his bot</b><br>"
+        "• <code>/admin → 🔑 API &amp; Stock</code> — paste the API key he bought "
+        "from you (without it his shop shows “Service Busy”)<br>"
+        "• <code>🏷 Pricing</code> — his profit % over your price<br>"
+        "• <code>💳 Payments</code> — his own FamPay / UPI / Binance / OxaPay accounts<br>"
+        "• <code>💼 Business</code> — store name, support, log channels"
+        "</blockquote>"
+        "<blockquote>"
+        "<b>Controls</b><br>"
+        "▶️ <b>Start</b> — turn the bot on<br>"
+        "⏸ <b>Stop</b> — pause it, the token stays saved<br>"
+        "🚪 <b>Disconnect</b> — free the slot so a new bot can take it<br>"
+        "🗝 <b>Set Token</b> — replace a dead token, same slot and owner"
+        "</blockquote>"
+        "<p>👇 <i>Everything is per owner: one person can run only one bot.</i></p>"
+    )
+
+
+def guide_markup() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [ui.premium_button(text="⬅️ Clone Bots", callback_data="clone_home")],
+    ])
 
 
 def register_hub_handlers(dp, *, bot, settings_col, db, admin_ids,
@@ -335,7 +377,6 @@ def register_hub_handlers(dp, *, bot, settings_col, db, admin_ids,
     class HubStates(StatesGroup):
         token = State()
         owner = State()
-        api_key = State()
         api_base = State()
         markup = State()
 
@@ -452,16 +493,49 @@ def register_hub_handlers(dp, *, bot, settings_col, db, admin_ids,
         await show_hub(cq.message, edit=True)
         await cq.answer(msg, show_alert=not ok)
 
+    @dp.callback_query(F.data == "clone_guide")
+    async def cb_guide(cq: CallbackQuery):
+        if not is_admin(cq.from_user.id):
+            return await cq.answer("⛔ Admin only.", show_alert=True)
+        await ui.safe_edit_or_send(bot, cq.message, guide_text(),
+                                   reply_markup=guide_markup())
+        await cq.answer()
+
     @dp.callback_query(F.data.startswith("clone_del:"))
     async def cb_del(cq: CallbackQuery):
+        """Disconnect: stop the bot and free the slot (data stays with the owner)."""
+        if not is_admin(cq.from_user.id):
+            return await cq.answer("⛔ Admin only.", show_alert=True)
+        n = int(cq.data.split(":", 1)[1])
+        slot = slot_config(settings_col, n)
+        await ui.safe_edit_or_send(
+            bot, cq.message,
+            f"<h2>🚪 Disconnect #{n}?</h2>"
+            "<blockquote>"
+            f"🤖 <b>Bot:</b> @{_esc(slot['username'] or '—')}<br>"
+            f"👤 <b>Owner:</b> <code>{slot['owner_id'] or '—'}</code>"
+            "</blockquote>"
+            "<blockquote>The bot stops and its token is removed, so this slot can "
+            "take a new bot.<br>⏸ Use <b>Stop</b> instead if you only want to pause "
+            "it.</blockquote>",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [ui.premium_button(text="🚪 Yes, Disconnect",
+                                   callback_data=f"clone_del_yes:{n}")],
+                [ui.premium_button(text="⬅️ Back", callback_data=f"clone_slot:{n}")],
+            ]),
+        )
+        await cq.answer()
+
+    @dp.callback_query(F.data.startswith("clone_del_yes:"))
+    async def cb_del_yes(cq: CallbackQuery):
         if not is_admin(cq.from_user.id):
             return await cq.answer("⛔ Admin only.", show_alert=True)
         n = int(cq.data.split(":", 1)[1])
         await stop_slot(n)
-        delete_slot(settings_col, n)
+        disconnect_slot(settings_col, n)
         LAST_ERROR.pop(n, None)
         await show_hub(cq.message, edit=True)
-        await cq.answer(f"🗑 Clone #{n} deleted")
+        await cq.answer(f"🚪 Clone #{n} disconnected")
 
     @dp.callback_query(F.data.startswith("clone_owner:"))
     async def cb_owner(cq: CallbackQuery, state: FSMContext):
@@ -506,43 +580,7 @@ def register_hub_handlers(dp, *, bot, settings_col, db, admin_ids,
             f"✅ Clone #{n} owner set to <code>{int(raw)}</code>{restarted}.",
             parse_mode="HTML", reply_markup=hub_markup(settings_col))
 
-    # ---------- shared settings (fallbacks) ----------
-    @dp.callback_query(F.data == "clone_setkey")
-    async def cb_setkey(cq: CallbackQuery, state: FSMContext):
-        if not is_admin(cq.from_user.id):
-            return await cq.answer("⛔ Admin only.", show_alert=True)
-        await state.set_state(HubStates.api_key)
-        await cq.message.answer(
-            "<h2>🔑 Fallback API Key</h2>"
-            "<blockquote>Used only by clones whose owner has not added his own key.<br>"
-            f"Current: "
-            f"<code>{_esc(mask_secret_key(master_api_key(settings_col)) or 'Not set')}</code>"
-            "</blockquote>",
-            parse_mode="HTML",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                ui.premium_button(text="❌ Cancel", callback_data="clone_home"),
-            ]]),
-        )
-        await cq.answer()
-
-    @dp.message(StateFilter(HubStates.api_key))
-    async def on_api_key(message: Message, state: FSMContext):
-        if not is_admin(message.from_user.id):
-            return
-        await state.clear()
-        raw = (message.text or "").strip()
-        try:
-            await message.delete()
-        except Exception:
-            pass
-        try:
-            set_master_api_key(settings_col, raw, message.from_user.id)
-        except ValueError as exc:
-            return await message.answer(f"❌ {_esc(str(exc))}", parse_mode="HTML")
-        await message.answer(
-            f"✅ Fallback API key saved: <code>{_esc(mask_secret_key(raw))}</code>",
-            parse_mode="HTML", reply_markup=hub_markup(settings_col))
-
+    # ---------- shared settings ----------
     @dp.callback_query(F.data == "clone_setbase")
     async def cb_setbase(cq: CallbackQuery, state: FSMContext):
         if not is_admin(cq.from_user.id):
@@ -551,7 +589,10 @@ def register_hub_handlers(dp, *, bot, settings_col, db, admin_ids,
         await cq.message.answer(
             "<h2>🌐 API Endpoint</h2>"
             f"<blockquote>Current: <code>{_esc(api_base(settings_col))}</code><br>"
-            "Send the full URL (for example <code>https://host/api/v1</code>).</blockquote>",
+            "Send the full store API URL (for example "
+            "<code>https://host/api/v1</code>).<br>"
+            "⚠️ Clones never see or change this — it stays inside the main bot."
+            "</blockquote>",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 ui.premium_button(text="❌ Cancel", callback_data="clone_home"),
@@ -608,30 +649,49 @@ def mybot_text(slot: dict | None, stats: dict, *, bot_name: str = "") -> str:
         return (
             "<h2>🤖 My Own Bot</h2>"
             "<blockquote>"
-            "Run your <b>own</b> store bot — your token, your data, your admin panel.<br>"
-            "📌 <b>Rule:</b> one user can create <b>one clone bot</b>."
+            "Run your <b>own</b> store bot — your token, your shop, your admin panel.<br>"
+            "📌 <b>Rule:</b> one user can run <b>one clone bot</b> at a time."
             "</blockquote>"
             "<blockquote>"
-            "🗝 <b>You need:</b> a bot token from @BotFather<br>"
-            "🔑 <b>API key:</b> you add it inside your own bot (<code>/admin</code>)<br>"
-            "💳 <b>Payments:</b> your own FamPay / UPI / Binance / OxaPay keys"
+            "<b>How to create it</b><br>"
+            "1️⃣ Open <b>@BotFather</b> → send <code>/newbot</code><br>"
+            "2️⃣ Give it a <b>name</b>, then a <b>username</b> ending in <code>bot</code><br>"
+            "3️⃣ BotFather replies with a token (<code>123456789:AAH…</code>)<br>"
+            "4️⃣ Send that token here — your bot goes live in seconds"
             "</blockquote>"
-            "<p>👇 <i>Send your token and your bot goes live:</i></p>"
+            "<blockquote>"
+            "After it starts, open your bot and send <code>/admin</code>:<br>"
+            "🔑 <b>API &amp; Stock</b> — the API key you bought from this store "
+            "(without it the shop shows “Service Busy”)<br>"
+            "🏷 <b>Pricing</b> — your profit % over the store price<br>"
+            "💳 <b>Payments</b> — your own FamPay / UPI / Binance / OxaPay accounts<br>"
+            "💼 <b>Business</b> — store name, support and log channels"
+            "</blockquote>"
+            "<p>👇 <i>Ready? Send your bot token:</i></p>"
         )
     name = bot_name or f"Clone #{slot['slot']}"
+    running = bool(slot["running"])
+    status = "🟢 running" if running else "⏸ stopped"
+    hint = ("Your bot is live — buyers can buy right now."
+            if running else "Your bot is off. Tap ▶️ Start to bring it back.")
     return (
         f"<h2>🤖 My Bot — {_esc(name)}</h2>"
         "<blockquote>"
         f"🤖 <b>Bot:</b> @{_esc(slot['username'] or '—')}<br>"
-        f"📌 <b>Status:</b> {slot_state_text(slot)}<br>"
+        f"📌 <b>Status:</b> {status}<br>"
         f"👥 <b>Users:</b> <code>{stats.get('users', 0):,}</code> · "
         f"🛒 <b>Orders:</b> <code>{stats.get('orders', 0):,}</code><br>"
         f"💰 <b>Sales:</b> <code>{money(stats.get('sales'))}</code>"
         "</blockquote>"
         "<blockquote>"
+        f"{hint}<br>"
         "🔑 <b>API key, profit % and payment methods</b> are set inside your bot with "
-        "<code>/admin</code>.<br>"
-        "🛠 Start / stop is managed by the store admin."
+        "<code>/admin</code>."
+        "</blockquote>"
+        "<blockquote>"
+        "⏸ <b>Stop</b> — pause the bot, your token stays saved.<br>"
+        "🚪 <b>Disconnect</b> — remove this bot and free the slot, so you can create a "
+        "new one later."
         "</blockquote>"
     )
 
@@ -646,7 +706,14 @@ def mybot_markup(slot: dict | None) -> InlineKeyboardMarkup:
     if slot["username"]:
         rows.append([ui.premium_button(text="🚀 Open My Bot",
                                        url=f"https://t.me/{slot['username']}")])
-    rows.append([ui.premium_button(text="🔄 Refresh", callback_data="myclone")])
+    if slot["running"]:
+        rows.append([ui.premium_button(text="⏸ Stop Bot", callback_data="myclone_stop"),
+                     ui.premium_button(text="🔄 Refresh", callback_data="myclone")])
+    else:
+        rows.append([ui.premium_button(text="▶️ Start Bot", callback_data="myclone_start"),
+                     ui.premium_button(text="🔄 Refresh", callback_data="myclone")])
+    rows.append([ui.premium_button(text="🚪 Disconnect Bot",
+                                   callback_data="myclone_disconnect")])
     rows.append([ui.premium_button(text="⬅️ Back", callback_data="more_menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -660,10 +727,10 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
     async def show_mybot(target, user_id, edit=True):
         slot_n = owner_slot(settings_col, user_id)
         slot = slot_config(settings_col, slot_n) if slot_n else None
-        stats = clone_stats(db, slot_n) if slot_n else {}
+        stats = clone_stats(db, slot_n, user_id) if slot_n else {}
         name = ""
         if slot_n:
-            name = str(clone_settings(clone_collections(db, slot_n)["settings"])
+            name = str(clone_settings(clone_collections(db, slot_n, user_id)["settings"])
                        .get("bot_name") or slot["username"] or "")
         text = mybot_text(slot, stats, bot_name=name)
         markup = mybot_markup(slot)
@@ -681,6 +748,66 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
         await show_mybot(cq.message, cq.from_user.id, edit=True)
         await cq.answer()
 
+    @dp.callback_query(F.data == "myclone_start")
+    async def cb_mybot_start(cq: CallbackQuery):
+        slot_n = owner_slot(settings_col, cq.from_user.id)
+        if slot_n is None:
+            return await cq.answer("You have no bot yet — create one first.",
+                                   show_alert=True)
+        if not slot_config(settings_col, slot_n)["token"]:
+            return await cq.answer("This bot has no token saved.", show_alert=True)
+        save_slot(settings_col, slot_n, enabled=True)
+        ok, msg = await start_slot(slot_n, db=db, settings_col=settings_col,
+                                   admin_ids=admin_ids)
+        await show_mybot(cq.message, cq.from_user.id, edit=True)
+        await cq.answer("▶️ Bot started" if ok else f"⚠️ {msg}", show_alert=not ok)
+
+    @dp.callback_query(F.data == "myclone_stop")
+    async def cb_mybot_stop(cq: CallbackQuery):
+        slot_n = owner_slot(settings_col, cq.from_user.id)
+        if slot_n is None:
+            return await cq.answer("You have no bot yet.", show_alert=True)
+        await stop_slot(slot_n)
+        save_slot(settings_col, slot_n, enabled=False)
+        await show_mybot(cq.message, cq.from_user.id, edit=True)
+        await cq.answer("⏸ Bot stopped")
+
+    @dp.callback_query(F.data == "myclone_disconnect")
+    async def cb_mybot_disconnect(cq: CallbackQuery):
+        slot_n = owner_slot(settings_col, cq.from_user.id)
+        if slot_n is None:
+            return await show_mybot(cq.message, cq.from_user.id, edit=True)
+        slot = slot_config(settings_col, slot_n)
+        await ui.safe_edit_or_send(
+            bot, cq.message,
+            "<h2>🚪 Disconnect My Bot?</h2>"
+            "<blockquote>"
+            f"🤖 <b>Bot:</b> @{_esc(slot['username'] or '—')}<br>"
+            "📌 <b>After this:</b> the bot stops working and is removed from your "
+            "account."
+            "</blockquote>"
+            "<blockquote>You can create a new bot any time with another token.<br>"
+            "👉 Only want a pause? Use <b>⏸ Stop</b> instead — the token stays saved."
+            "</blockquote>",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [ui.premium_button(text="🚪 Yes, Disconnect",
+                                   callback_data="myclone_disconnect_yes")],
+                [ui.premium_button(text="⬅️ Back", callback_data="myclone")],
+            ]),
+        )
+        await cq.answer()
+
+    @dp.callback_query(F.data == "myclone_disconnect_yes")
+    async def cb_mybot_disconnect_yes(cq: CallbackQuery):
+        slot_n = owner_slot(settings_col, cq.from_user.id)
+        if slot_n is None:
+            return await show_mybot(cq.message, cq.from_user.id, edit=True)
+        await stop_slot(slot_n)
+        disconnect_slot(settings_col, slot_n)
+        LAST_ERROR.pop(slot_n, None)
+        await show_mybot(cq.message, cq.from_user.id, edit=True)
+        await cq.answer("🚪 Bot disconnected")
+
     @dp.callback_query(F.data == "myclone_new")
     async def cb_mybot_new(cq: CallbackQuery, state: FSMContext):
         if owner_slot(settings_col, cq.from_user.id) is not None:
@@ -688,10 +815,14 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
                                    show_alert=True)
         await state.set_state(MyBotStates.token)
         await cq.message.answer(
-            "<h2>🗝 Bot Token</h2>"
-            "<blockquote>@BotFather → <code>/newbot</code> → copy the token and send it "
-            "here (<code>123456789:AAH…</code>).<br>"
-            "The bot starts immediately and <b>you</b> become its admin.</blockquote>",
+            "<h2>🗝 Send Your Bot Token</h2>"
+            "<blockquote>"
+            "1️⃣ Open <b>@BotFather</b> and send <code>/newbot</code><br>"
+            "2️⃣ Name your store, then choose a username ending in <code>bot</code><br>"
+            "3️⃣ Copy the token he sends back (<code>123456789:AAH…</code>)<br>"
+            "4️⃣ Paste it here — the bot starts instantly and <b>you</b> are its admin"
+            "</blockquote>"
+            "<blockquote>🔒 The message is deleted right after we read it.</blockquote>",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
                 ui.premium_button(text="❌ Cancel", callback_data="myclone"),
@@ -731,9 +862,16 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
             f"📌 <b>Status:</b> {'🟢 running' if started else '⚠️ ' + _esc(start_msg)}"
             "</blockquote>"
             "<blockquote>"
-            "🔑 Now open your bot and send <code>/admin</code> — add your <b>API key</b>, "
-            "<b>profit %</b> and <b>payment methods</b>.<br>"
-            "💳 Payments: FamPay · UPI Gateway · Binance Pay · OxaPay · Manual UPI"
+            "<b>Next steps inside your bot</b><br>"
+            "1️⃣ Send <code>/admin</code><br>"
+            "2️⃣ 🔑 <b>API &amp; Stock</b> → paste the API key you bought from this store "
+            "(the shop shows “Service Busy” until then)<br>"
+            "3️⃣ 🏷 <b>Pricing</b> → set your profit %<br>"
+            "4️⃣ 💳 <b>Payments</b> → your FamPay / UPI / Binance / OxaPay accounts<br>"
+            "5️⃣ 💼 <b>Business</b> → store name, support, log channels"
+            "</blockquote>"
+            "<blockquote>"
+            "⏸ Stop or 🚪 disconnect any time from <b>More → 🤖 My Own Bot</b>."
             "</blockquote>"
             "<p>👇 <i>Open the bot and tap start:</i></p>",
             parse_mode="HTML",
@@ -749,12 +887,13 @@ __all__ = [
     "ApiError", "api_base", "api_buy", "api_code", "api_countries", "api_price_inr",
     "api_request",
     "all_slots", "assign_slot", "clone_collections", "clone_settings", "clone_stats",
+    "owner_collections", "migrate_slot_data", "disconnect_slot", "guide_text", "guide_markup",
     "country_rows", "create_clone", "credit_balance", "default_markup", "delete_slot",
     "get_config", "get_or_create_clone_user", "hub_markup", "hub_text", "invalidate",
-    "main_menu_markup", "master_api_key", "mask_secret_key", "mask_token", "money",
+    "main_menu_markup", "mask_secret_key", "mask_token", "money",
     "mybot_markup", "mybot_text", "next_free_slot", "owner_slot", "price_inr",
     "probe_token", "register_hub_handlers", "register_user_handlers", "restore_all",
-    "save_slot", "set_api_base", "set_default_markup", "set_master_api_key",
+    "save_slot", "set_api_base", "set_default_markup",
     "slot_config", "slot_markup", "slot_numbers", "slot_text", "start_slot",
     "stop_all", "stop_slot", "token_in_use", "update_clone_settings",
     "validate_token", "more_markup", "countries_markup", "available_methods",
