@@ -2089,6 +2089,28 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
                 await dbq(tasks_col.insert_one, dict(task))
                 spawn(otp_worker(task))
                 outcome = "ok"
+                # Tell the admins about the purchase straight away — the sales
+                # card is only posted once the code arrives, so an order that
+                # never produced a code used to leave no trace at all.
+                try:
+                    u_now = await dbq(users_col.find_one, {"_id": uid}) or {}
+                    await bot.send_message(
+                        ADMIN_LOG_CHANNEL,
+                        "<h2>🛒 Number Purchased — Server 3</h2>"
+                        "<blockquote>"
+                        f"👤 <b>User:</b> @{escape(str(u_now.get('username') or 'N/A'))} · "
+                        f"<a href=\"tg://user?id={uid}\">{uid}</a><br>"
+                        f"📲 <b>Application:</b> {escape(str(svc_name))}<br>"
+                        f"🌍 <b>Country:</b> {flag_for(cname)} {escape(str(cname))}<br>"
+                        f"📶 <b>Route:</b> <code>Op {escape(str(op))}</code><br>"
+                        f"📞 <b>Number:</b> <code>+{escape(str(b))}</code><br>"
+                        f"🏷️ <b>Price:</b> <code>{_fmt(price)}</code><br>"
+                        f"💰 <b>Balance Left:</b> <code>{_fmt(float(u_now.get('balance') or 0.0))}</code><br>"
+                        "⏳ <i>Waiting for the login code.</i></blockquote>",
+                        parse_mode="HTML",
+                    )
+                except Exception as e:
+                    print(f"[server3] purchase alert failed: {e!r}")
         except Exception:
             print("[server3] purchase flow crashed")
             traceback.print_exc()
@@ -2269,7 +2291,20 @@ def register_server3_handlers(dp: Dispatcher, bot: Bot, db, users_col, orders_co
             )
             await bot.send_message(ADMIN_LOG_CHANNEL, premiumize_text(admin_text), parse_mode="HTML")
         except Exception as e:
-            print(f"[server3] log dispatch failed: {e}")
+            print(f"[server3] log dispatch failed: {e!r}")
+            try:
+                await bot.send_message(
+                    ADMIN_LOG_CHANNEL,
+                    "<h2>⚠️ Log Delivery Failed</h2>"
+                    "<blockquote>"
+                    f"👤 <b>User:</b> <code>{task['user_id']}</code><br>"
+                    f"📞 <b>Number:</b> <code>+{escape(str(task.get('phone') or '—'))}</code><br>"
+                    "The Server 3 code log could not be delivered — check the bot log."
+                    "</blockquote>",
+                    parse_mode="HTML",
+                )
+            except Exception:
+                pass
 
     async def timeout_cancel(task):
         for _ in range(3):

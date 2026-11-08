@@ -8,6 +8,8 @@ key rotation meant a redeploy.  An admin can now add or replace them from
 * ``UPI_API_URL``      — that gateway's endpoint
 * ``CWALLET_API_KEY``  — the USDT Cwallet merchant key (``Authorization: Bearer``)
 * ``CWALLET_API_URL``  — the Cwallet base URL
+* ``BINANCE_API_KEY``  — the Binance Pay / Spot API key (``X-MBX-APIKEY``)
+* ``BINANCE_SECRET``   — the HMAC secret that signs the Binance Pay query
 
 Values are stored in the shared ``settings`` collection (``_id="gateway_api"``)
 and resolved on every call, so a change applies to the very next deposit with
@@ -33,9 +35,11 @@ FIELDS: dict[str, str] = {
     "upi_api_url": "UPI API URL",
     "cwallet_api_key": "USDT Cwallet API Key",
     "cwallet_api_url": "USDT Cwallet API URL",
+    "binance_api_key": "Binance API Key",
+    "binance_secret": "Binance Secret Key",
 }
 
-KEY_FIELDS = ("upi_api_key", "cwallet_api_key")
+KEY_FIELDS = ("upi_api_key", "cwallet_api_key", "binance_api_key", "binance_secret")
 URL_FIELDS = ("upi_api_url", "cwallet_api_url")
 
 DEFAULT_URLS = {
@@ -160,6 +164,8 @@ def _env_value(field: str) -> str:
         "upi_api_url": "UPI_API_URL",
         "cwallet_api_key": "CWALLET_API_KEY",
         "cwallet_api_url": "CWALLET_API_URL",
+        "binance_api_key": "BINANCE_API_KEY",
+        "binance_secret": "BINANCE_SECRET",
     }
     name = mapping[field]
     value = getattr(_config, name, None)

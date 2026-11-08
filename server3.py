@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import re
 import aiohttp
 import json
@@ -26,6 +27,8 @@ from rich_messages import (
     premium_button,
     safe_edit_or_send,
 )
+
+logger = logging.getLogger("server3")
 
 TEMPORASMS_BASE = "https://api.temporasms.com/stubs/handler_api.php"
 LZT_BASE = "https://prod-api.lzt.market"
@@ -240,6 +243,135 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             await bot.send_message(ADMINLOG, full[:4090], parse_mode="HTML")
         except Exception:
             pass
+
+    # ============================================================
+    # ============  PURCHASE + CODE LOGGING (SALES/ADMIN)  =======
+    # ============================================================
+    # A WhatsApp purchase used to be logged only when the OTP arrived, and
+    # only from inside the poller: if the catalog row had been re-created or
+    # the card raised, the whole purchase vanished with no trace anywhere.
+    # Now every purchase hits the admin log the moment the number is bought
+    # and every received code posts the shared sales card exactly once.
+
+    def s3_price_label(order=None, item=None) -> str:
+        value = (order or {}).get("price")
+        if value is None:
+            value = (item or {}).get("sell_price_inr")
+        try:
+            return f"₹{float(value):.2f}"
+        except (TypeError, ValueError):
+            return "—"
+
+    def s3_order_app(order=None, item=None) -> str:
+        raw = (order or {}).get("category") or (item or {}).get("category") or "wa"
+        try:
+            return category_meta(str(raw))["name"]
+        except Exception:
+            return "WhatsApp" if str(raw) == "wa" else "Telegram"
+
+    def s3_order_country(order=None, item=None) -> str:
+        return str((order or {}).get("country") or (item or {}).get("country_name") or "Unknown")
+
+    async def s3_send_admin(text: str) -> bool:
+        try:
+            await bot.send_message(ADMINLOG, text, parse_mode="HTML")
+            return True
+        except Exception as exc:
+            logger.error("Server 3 admin log failed: %r", exc)
+            return False
+
+    async def s3_log_number_purchase(user_id, number, *, order=None, item=None,
+                                     user=None, balance=None) -> bool:
+        """Admin log straight after the provider number is bought."""
+        name = getattr(user, "username", None)
+        handle = f"@{escape(str(name))}" if name else f"User {user_id}"
+        app_name = s3_order_app(order, item)
+        bal_txt = f"₹{float(balance):.2f}" if isinstance(balance, (int, float)) else "—"
+        text = (
+            f"<h2>🛒 Number Purchased — Server 3</h2>"
+            f"<blockquote>👤 <b>User:</b> {handle} · "
+            f"<a href=\"tg://user?id={user_id}\">{user_id}</a><br>"
+            f"📲 <b>Application:</b> {escape(app_name)}<br>"
+            f"🌍 <b>Country:</b> {escape(s3_order_country(order, item))}<br>"
+            f"📞 <b>Number:</b> <code>{escape(str(number))}</code><br>"
+            f"🏷️ <b>Price:</b> <code>{escape(s3_price_label(order, item))}</code><br>"
+            f"💰 <b>Balance Left:</b> <code>{escape(bal_txt)}</code><br>"
+            "⏳ <i>Waiting for the login code.</i></blockquote>"
+        )
+        return await s3_send_admin(text)
+
+    async def s3_log_code(user_id, number, code, password="None", *, order=None,
+                          item=None, repeat=False) -> bool:
+        """Shared sales card + admin card for one received code."""
+        app_name = s3_order_app(order, item)
+        country = s3_order_country(order, item)
+        price = s3_price_label(order, item)
+        order_id = (order or {}).get("_id")
+        already_public = bool((order or {}).get("public_logged"))
+        sent_public = sent_admin = False
+
+        if not (repeat and already_public):
+            try:
+                await bot.send_message(
+                    SALES,
+                    sales_log.public_card(
+                        country=country,
+                        application=app_name,
+                        number=number,
+                        code=code,
+                        password=password,
+                        server="s3",
+                        price=price,
+                    ),
+                    parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                        InlineKeyboardButton(
+                            text="• Buy Now •",
+                            url=f"https://t.me/{_s3_bot_username()}?start=s3wa",
+                        )
+                    ]]),
+                )
+                sent_public = True
+            except Exception as exc:
+                logger.error("S3 public sales log failed for %s: %r", number, exc)
+
+        try:
+            await bot.send_message(
+                ADMINLOG,
+                sales_log.admin_card(
+                    country=country,
+                    application=app_name,
+                    number=number,
+                    code=code,
+                    password=password,
+                    server="s3",
+                    user_id=user_id,
+                    price=price,
+                    header="Code Received Again" if repeat else "New Number Purchase Successful",
+                ),
+                parse_mode="HTML",
+            )
+            sent_admin = True
+        except Exception as exc:
+            logger.error("S3 admin code log failed for %s: %r", number, exc)
+
+        if (sent_public or sent_admin) and order_id is not None:
+            try:
+                orders_col.update_one(
+                    {"_id": order_id},
+                    {"$set": {"public_logged": already_public or sent_public,
+                              "code_logged_at": datetime.now(timezone.utc)}},
+                )
+            except Exception:
+                pass
+        if not (sent_public or sent_admin):
+            await s3_send_admin(
+                "<h2>⚠️ Log Delivery Failed</h2>"
+                f"<blockquote>👤 <b>User:</b> <code>{user_id}</code><br>"
+                f"📞 <b>Number:</b> <code>{escape(str(number))}</code><br>"
+                "The Server 3 purchase log could not be delivered — check the bot log.</blockquote>"
+            )
+        return sent_public or sent_admin
 
     # ============================================================
     # =====================  TEMPORASMS (WA) CORE  =================
@@ -982,8 +1114,12 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
         order = orders_col.find_one({"order_id": order_id})
         if not order or order.get("status") != "waiting":
             return False, "Already processed"
-        item = s3_catalog.find_one({"_id": ObjectId(item_id)})
-        refund_amount = order.get("price") if order.get("price") is not None else (item["sell_price_inr"] if item else 0.0)
+        item = None
+        try:
+            item = s3_catalog.find_one({"_id": ObjectId(str(item_id))}) if item_id else None
+        except Exception:
+            item = None
+        refund_amount = order.get("price") if order.get("price") is not None else float((item or {}).get("sell_price_inr") or 0.0)
         orders_col.update_one({"order_id": order_id}, {"$set": {"status": "cancelled"}})
         user = users_col.find_one({"_id": user_id}) or {}
         new_bal = user.get("balance", 0.0) + refund_amount
@@ -991,9 +1127,19 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
         return True, refund_amount
 
     async def auto_otp_checker_s3(user_id, order_id, phone_number, item_id, msg_to_edit):
-        item = s3_catalog.find_one({"_id": ObjectId(item_id)})
-        if not item: return
-        cm = category_meta(item['category'])
+        # The catalog row can be re-created by the admin manager while an order
+        # is still waiting for its code.  That must never kill the poller (it
+        # used to `return` silently, so the purchase was never logged anywhere).
+        item = None
+        try:
+            item = s3_catalog.find_one({"_id": ObjectId(item_id)})
+        except Exception:
+            item = None
+        order = orders_col.find_one({"order_id": order_id}) or {}
+        if item:
+            cm = category_meta(item['category'])
+        else:
+            cm = {"emoji": "📲", "name": s3_order_app(order, None)}
         url = f"{TEMPORASMS_BASE}?api_key={TEMPORASMS_API_KEY}&action=getStatus&id={order_id}"
 
         for _ in range(19):
@@ -1022,29 +1168,16 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
                 except:
                     await bot.send_message(user_id, success_text, parse_mode="HTML", reply_markup=kb)
 
-                public_log = sales_log.public_card(
-                    country=item["country_name"],
-                    application=cm["name"],
-                    number=phone_number,
-                    code=otp_code,
-                    server="s3",
-                    price=f"₹{item['sell_price_inr']}",
+                fresh_order = orders_col.find_one({"order_id": order_id}) or order
+                await s3_log_code(
+                    user_id,
+                    phone_number,
+                    otp_code,
+                    "None",
+                    order=fresh_order,
+                    item=item,
+                    repeat=bool(fresh_order.get("public_logged")),
                 )
-                kb_pub = InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="• Buy Now •", url=f"https://t.me/{_s3_bot_username()}?start=s3wa")]])
-                try: await bot.send_message(SALES, public_log, parse_mode="HTML", reply_markup=kb_pub)
-                except: pass
-
-                admin_log = sales_log.admin_card(
-                    country=item["country_name"],
-                    application=cm["name"],
-                    number=phone_number,
-                    code=otp_code,
-                    server="s3",
-                    user_id=user_id,
-                    price=f"₹{item['sell_price_inr']}",
-                )
-                try: await bot.send_message(ADMINLOG, admin_log, parse_mode="HTML")
-                except: pass
                 return
             elif "STATUS_CANCEL" in text:
                 break
@@ -1063,9 +1196,45 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             )
             try: await bot.edit_message_text(text=cancel_text, chat_id=user_id, message_id=msg_to_edit, parse_mode="HTML")
             except: await bot.send_message(user_id, cancel_text, parse_mode="HTML")
+            await s3_send_admin(
+                "<h2>↩️ Order Auto-Cancelled — Server 3</h2>"
+                f"<blockquote>👤 <b>User:</b> <code>{user_id}</code><br>"
+                f"📞 <b>Number:</b> <code>{escape(str(phone_number))}</code><br>"
+                f"💰 <b>Refunded:</b> <code>₹{float(refund_amount):.2f}</code><br>"
+                "No code was received in time, so the buyer was refunded.</blockquote>"
+            )
+
+    # One "Accept & Reserve" tap may only ever create one order: the provider
+    # call takes seconds, and a double tap used to buy two numbers.
+    _s3_buy_inflight = {}
+    _S3_BUY_LOCK_SECONDS = 45
 
     @dp.callback_query(F.data.startswith("s3_final_buy:"))
     async def srv3_buy_execution(cq: CallbackQuery):
+        user_id = cq.from_user.id
+        now = time.time()
+        for uid, started in list(_s3_buy_inflight.items()):
+            if now - started > _S3_BUY_LOCK_SECONDS:
+                _s3_buy_inflight.pop(uid, None)
+        if user_id in _s3_buy_inflight:
+            return await cq.answer(
+                "⏳ Your previous order is still processing. Please wait a moment.",
+                show_alert=True,
+            )
+        _s3_buy_inflight[user_id] = now
+        try:
+            await _srv3_buy_execution(cq)
+        except Exception as exc:
+            logger.error("Server 3 buy failed for %s: %r", user_id, exc)
+            try:
+                await cq.answer("❌ Order could not be completed. No money was deducted.",
+                                show_alert=True)
+            except Exception:
+                pass
+        finally:
+            _s3_buy_inflight.pop(user_id, None)
+
+    async def _srv3_buy_execution(cq: CallbackQuery):
         item_id = cq.data.split(":")[1]
         item = s3_catalog.find_one({"_id": ObjectId(item_id)})
         if not item: return await cq.answer("Catalog error.")
@@ -1114,10 +1283,33 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
 
         new_balance = user.get("balance", 0.0) - inr_price
         users_col.update_one({"_id": user_id}, {"$set": {"balance": new_balance}}, upsert=True)
-        orders_col.insert_one({
-            "user_id": user_id, "country": item['country_name'], "number": phone_number, "price": inr_price,
-            "server": 3, "order_id": order_id, "status": "waiting", "created_at": datetime.utcnow()
-        })
+        # A full snapshot keeps History, refunds and the log working even after
+        # the manager re-creates the catalog row (new _id).
+        order_doc = {
+            "user_id": user_id, "country": item['country_name'], "number": phone_number,
+            "price": inr_price, "server": 3, "order_id": order_id, "status": "waiting",
+            "created_at": datetime.utcnow(),
+            "item_id": str(item_id), "category": item['category'],
+            "service": cm['name'], "country_code": item.get('country_code'),
+            "public_logged": False, "source": "bot",
+        }
+        try:
+            orders_col.insert_one(order_doc)
+        except Exception as exc:
+            logger.error("Server 3 order insert failed for %s: %r", phone_number, exc)
+            await s3_send_admin(
+                "<h2>⚠️ Order Save Failed — Server 3</h2>"
+                f"<blockquote>👤 <b>User:</b> <code>{user_id}</code><br>"
+                f"📞 <b>Number:</b> <code>{escape(str(phone_number))}</code><br>"
+                f"🏷️ <b>Price:</b> <code>₹{inr_price:.2f}</code><br>"
+                "The number was purchased but the order could not be stored.</blockquote>"
+            )
+
+        # The purchase is announced immediately — before any code exists.
+        await s3_log_number_purchase(
+            user_id, phone_number, order=order_doc, item=item,
+            user=cq.from_user, balance=new_balance,
+        )
 
         number_intl = intl_number(phone_number)
         kb = InlineKeyboardBuilder()
@@ -1179,6 +1371,15 @@ def register_server3_handlers(dp, bot, db, users_col, orders_col, settings_col,
             orders_col.update_one({"order_id": order_id}, {"$set": {"status": "completed", "otp": otp_code}})
             text, kb = render_otp(otp_code)
             await cq.answer("✅ OTP received!")
+            fresh_order = orders_col.find_one({"order_id": order_id}) or order
+            await s3_log_code(
+                user_id,
+                order.get("number"),
+                otp_code,
+                "None",
+                order=fresh_order,
+                repeat=bool(fresh_order.get("public_logged")),
+            )
             return await safe_edit_or_send(bot, cq.message, text, reply_markup=kb)
 
         if "STATUS_CANCEL" in raw:

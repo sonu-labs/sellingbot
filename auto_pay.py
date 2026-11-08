@@ -53,6 +53,14 @@ def cwallet_credentials():
         return str(CWALLET_API_KEY or ""), str(CWALLET_API_URL or "")
 
 
+def binance_credentials():
+    """Current ``(api_key, secret)`` — admin panel first, env fallback."""
+    try:
+        return gateway_settings.resolve_credentials("binance_api_key", "binance_secret")
+    except Exception:  # pragma: no cover
+        return str(BINANCE_API_KEY or ""), str(BINANCE_SECRET or "")
+
+
 def create_upi_invoice(amount: float):
     """Create a UPI order. Returns dict with success/order_id/qr_url or error."""
     api_key, api_url = upi_credentials()
@@ -196,12 +204,20 @@ def verify_fampay_invoice(reference: str, api_key: str | None = None):
 
 # ================= Binance Pay =================
 def get_binance_pay_transactions():
-    """Fetch last 7 days of Binance Pay transactions."""
+    """Fetch last 7 days of Binance Pay transactions.
+
+    The key + secret are resolved on every call, so an admin rotation in
+    Admin -> Payment Settings applies to the next deposit without a redeploy.
+    """
+    api_key, api_secret = binance_credentials()
+    if not api_key or not api_secret:
+        logger.error("Binance API key/secret are not set (admin panel / env)")
+        return {"data": []}
     timestamp = int(time.time() * 1000)
     query = f"timestamp={timestamp}&recvWindow=60000&startTime={timestamp - 604800000}&endTime={timestamp}"
-    signature = hmac.new(BINANCE_SECRET.encode(), query.encode(), hashlib.sha256).hexdigest()
+    signature = hmac.new(api_secret.encode(), query.encode(), hashlib.sha256).hexdigest()
     url = f"https://api.binance.com/sapi/v1/pay/transactions?{query}&signature={signature}"
-    headers = {"X-MBX-APIKEY": BINANCE_API_KEY}
+    headers = {"X-MBX-APIKEY": api_key}
     try:
         return requests.get(url, headers=headers, timeout=20).json()
     except Exception as e:

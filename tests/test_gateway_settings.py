@@ -176,6 +176,46 @@ class AutoPayUsesPanelKeysTests(unittest.TestCase):
         self.assertEqual(seen[0]["json"]["api_key"], "panel_upi_key_5555")
         self.assertEqual(seen[0]["json"]["action"], "create")
 
+    def test_binance_calls_use_the_panel_key_and_secret(self):
+        gateway_settings.set_value("binance_api_key", "panel_binance_key_1212", self.col)
+        gateway_settings.set_value("binance_secret", "panel_binance_secret_3434", self.col)
+        self.assertEqual(
+            auto_pay.binance_credentials(),
+            ("panel_binance_key_1212", "panel_binance_secret_3434"),
+        )
+        seen = []
+        original_get = auto_pay.requests.get
+
+        class _Resp:
+            @staticmethod
+            def json():
+                return {"data": []}
+
+        def get(url, headers=None, timeout=None, **kwargs):
+            seen.append({"url": url, "headers": headers or {}})
+            return _Resp()
+
+        auto_pay.requests.get = get
+        try:
+            auto_pay.get_binance_pay_transactions()
+        finally:
+            auto_pay.requests.get = original_get
+        self.assertEqual(seen[0]["headers"]["X-MBX-APIKEY"], "panel_binance_key_1212")
+        self.assertIn("signature=", seen[0]["url"])
+        self.assertNotIn("panel_binance_secret_3434", seen[0]["url"])
+
+    def test_binance_without_keys_reports_instead_of_calling_out(self):
+        config.BINANCE_API_KEY = ""
+        config.BINANCE_SECRET = ""
+        self.assertEqual(auto_pay.get_binance_pay_transactions(), {"data": []})
+
+    def test_binance_fields_are_masked(self):
+        gateway_settings.set_value("binance_secret", "supersecret_9876", self.col)
+        rows = dict((field, shown) for field, _label, shown, _src
+                    in gateway_settings.status_lines(self.col))
+        self.assertNotIn("supersecret", rows["binance_secret"])
+        self.assertTrue(rows["binance_secret"].endswith("9876"))
+
     def test_cwallet_calls_use_the_panel_key(self):
         gateway_settings.set_value("cwallet_api_key", "panel_cwallet_key_7777", self.col)
         gateway_settings.set_value("cwallet_api_url", "https://cwallet.example.com", self.col)
@@ -260,13 +300,15 @@ class GatewayPanelWiringTests(unittest.TestCase):
         self.rc = source("recharge_flow.py")
         self.bot_src = source("bot.py")
 
-    def test_admin_panel_offers_all_four_fields(self):
-        for callback in ("pset_upi_key", "pset_upi_url", "pset_cwallet_key", "pset_cwallet_url"):
+    def test_admin_panel_offers_all_six_fields(self):
+        for callback in ("pset_upi_key", "pset_upi_url", "pset_cwallet_key", "pset_cwallet_url",
+                         "pset_binance_key", "pset_binance_secret", "pset_binance_clear"):
             self.assertIn(f'callback_data="{callback}"', self.rc, callback)
             self.assertIn(f'F.data == "{callback}"', self.rc, callback)
 
     def test_states_are_registered(self):
-        for state in ("admin_upi_key", "admin_upi_url", "admin_cwallet_key", "admin_cwallet_url"):
+        for state in ("admin_upi_key", "admin_upi_url", "admin_cwallet_key", "admin_cwallet_url",
+                      "admin_binance_key", "admin_binance_secret"):
             self.assertIn(f"    {state} = State()", self.rc, state)
             self.assertIn(f"RechargeState.{state}", self.rc, state)
 

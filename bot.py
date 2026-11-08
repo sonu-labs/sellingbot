@@ -107,6 +107,7 @@ from command_screens import open_screen, OPENING_SERVICE
 import sales_log
 import fampay_settings
 import gateway_settings
+import developer_api
 
 # ================= MongoDB Setup =================
 # PyMongo is synchronous: every read blocks the whole event loop (and every
@@ -141,6 +142,9 @@ fampay_settings.bind(settings_col)
 gateway_settings.bind(settings_col)
 store_col = db["store_products"]
 s3_catalog = db["server3_catalog"]
+# Developer API — shared with the website, never re-created under another name.
+api_keys_col = db["api_keys"]
+api_logs_col = db["api_logs"]
 
 # Runtime branding/configuration (usernames are stored without @).
 # The admin sets BOT_USERNAME in env; when it is left empty, main() resolves
@@ -1333,15 +1337,195 @@ async def settings_currency(cq: CallbackQuery):
     await cq.answer()
 
 
+# ================= DEVELOPER API (user side) =================
+# Same key store and same endpoints as the website (tgastore.rulebreaker.cc):
+# keys minted here work on /api/v1 and every request they make shows up in the
+# "API Logs" screen, because both read the shared `api_keys` / `api_logs`
+# collections.
+def api_docs_allowed() -> bool:
+    return bool(get_feature_settings().get("api_docs_enabled", True))
+
+
+def api_docs_markup(user_id: int, key_doc=None) -> InlineKeyboardMarkup:
+    rows: list[list] = [
+        [premium_button(text="📘 API Documentation", url=developer_api.docs_url())],
+    ]
+    if key_doc:
+        key = str(key_doc.get("_id") or "")
+        rows.append([
+            premium_button(
+                text="📋 Copy API Key",
+                copy_text=CopyTextButton(text=key),
+            ),
+            premium_button(text="🧾 API Logs", callback_data="apidoc_logs"),
+        ])
+        rows.append([
+            premium_button(text="🔄 Reset Key", callback_data="apidoc_reset"),
+            premium_button(text="🗑 Revoke Key", callback_data="apidoc_revoke"),
+        ])
+    else:
+        rows.append([premium_button(text="🆕 Create API Key", callback_data="apidoc_create")])
+    rows.append([premium_button(text="⬅️ Back", callback_data="back_main")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def api_docs_text(user_id: int, key_doc=None) -> str:
+    base = developer_api.base_url()
+    if key_doc:
+        key = str(key_doc.get("_id") or "")
+        status = "🟢 Active"
+        key_line = f"<code>{escape(key)}</code>"
+        created = developer_api.human_time(key_doc.get("created_at"))
+        last_used = developer_api.human_time(key_doc.get("last_used_at")) \
+            if key_doc.get("last_used_at") else "Never"
+        usage = (
+            f"<blockquote>🔗 <b>Endpoint:</b> <code>{escape(base)}</code><br>"
+            f"🧪 <b>Quick test:</b> <code>{escape(base)}?action=get_balance&amp;apiKey={escape(key)}</code><br>"
+            "⚙️ <b>Actions:</b> <code>available_countries</code> · <code>country_info</code> · "
+            "<code>get_balance</code> · <code>getNumber</code> · <code>getCode</code></blockquote>"
+        )
+    else:
+        status = "🔴 Not created"
+        key_line = "<i>No key yet — create one below.</i>"
+        created = "—"
+        last_used = "—"
+        usage = (
+            "<blockquote>🔗 <b>Endpoint:</b> "
+            f"<code>{escape(base)}</code></blockquote>"
+        )
+    return (
+        "<h2>📚 Developer API</h2>"
+        "<blockquote>⚡ <b>Automate your store</b><br>"
+        "• Live countries, stock and pricing<br>"
+        "• Buy numbers straight from your balance<br>"
+        "• Fetch the login code of any number you own</blockquote>"
+        "<blockquote>🔑 <b>Your API Key</b><br>"
+        f"• <b>Status:</b> {status}<br>"
+        f"• <b>Key:</b> {key_line}<br>"
+        f"• <b>Created:</b> <code>{escape(created)}</code><br>"
+        f"• <b>Last used:</b> <code>{escape(last_used)}</code></blockquote>"
+        f"{usage}"
+        "<p>👇 <i>Manage your key or open the full documentation below:</i></p>"
+    )
+
+
+async def render_api_docs(target, user_id: int, edit: bool = True):
+    key_doc = await asyncio.to_thread(
+        developer_api.active_key, api_keys_col, user_id
+    )
+    text = api_docs_text(user_id, key_doc)
+    markup = api_docs_markup(user_id, key_doc)
+    if edit:
+        await safe_edit_or_send(bot, target, text, reply_markup=markup)
+    else:
+        await target.answer(text, parse_mode="HTML", reply_markup=markup)
+
+
+async def notify_api_key_event(user_id, action, key=None, username=None):
+    """Admin log: key created / reset / revoked (the key itself stays masked)."""
+    handle = f"@{escape(str(username))}" if username else f"User {user_id}"
+    key_line = (
+        f"<br>🗝️ <b>Key:</b> <code>{escape(developer_api.mask_key(key))}</code>"
+        if key else ""
+    )
+    try:
+        await bot.send_message(
+            ADMINLOG,
+            "<h2>🔑 API Key " + escape(str(action)) + "</h2>"
+            f"<blockquote>👤 <b>User:</b> {handle} · "
+            f"<a href=\"tg://user?id={user_id}\">{user_id}</a>{key_line}</blockquote>",
+            parse_mode="HTML",
+        )
+    except Exception as exc:
+        logger.error("API key admin log failed for %s: %r", user_id, exc)
+
+
 @dp.callback_query(F.data == "api_docs")
 async def api_docs(cq: CallbackQuery):
     if not get_feature_settings().get("api_docs_enabled", True):
         return await cq.answer("⚠️ API Docs is currently unavailable.", show_alert=True)
-    user = users_col.find_one({"_id": cq.from_user.id}) or {}
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=f"⬅️ {tr(user, 'back')}", callback_data="back_main")]
+    await render_api_docs(cq.message, cq.from_user.id, edit=True)
+    await cq.answer()
+
+
+@dp.callback_query(F.data == "apidoc_create")
+async def apidoc_create(cq: CallbackQuery):
+    if not api_docs_allowed():
+        return await cq.answer("⚠️ API Docs is currently unavailable.", show_alert=True)
+    ok, result = await asyncio.to_thread(
+        developer_api.create_key, api_keys_col, cq.from_user.id
+    )
+    if not ok:
+        return await cq.answer(result, show_alert=True)
+    await notify_api_key_event(cq.from_user.id, "Created", result, cq.from_user.username)
+    await render_api_docs(cq.message, cq.from_user.id, edit=True)
+    await cq.answer("✅ API key created")
+
+
+@dp.callback_query(F.data == "apidoc_reset")
+async def apidoc_reset(cq: CallbackQuery):
+    if not api_docs_allowed():
+        return await cq.answer("⚠️ API Docs is currently unavailable.", show_alert=True)
+    ok, result = await asyncio.to_thread(
+        developer_api.reset_key, api_keys_col, cq.from_user.id
+    )
+    if not ok:
+        return await cq.answer(result, show_alert=True)
+    await notify_api_key_event(cq.from_user.id, "Reset", result, cq.from_user.username)
+    await render_api_docs(cq.message, cq.from_user.id, edit=True)
+    await cq.answer("✅ New API key generated")
+
+
+@dp.callback_query(F.data == "apidoc_revoke")
+async def apidoc_revoke(cq: CallbackQuery):
+    if not api_docs_allowed():
+        return await cq.answer("⚠️ API Docs is currently unavailable.", show_alert=True)
+    removed = await asyncio.to_thread(
+        developer_api.revoke_key, api_keys_col, cq.from_user.id
+    )
+    if not removed:
+        await render_api_docs(cq.message, cq.from_user.id, edit=True)
+        return await cq.answer("No active key found.")
+    await notify_api_key_event(cq.from_user.id, "Revoked", None, cq.from_user.username)
+    await render_api_docs(cq.message, cq.from_user.id, edit=True)
+    await cq.answer("🗑 API key revoked")
+
+
+@dp.callback_query(F.data == "apidoc_logs")
+async def apidoc_logs(cq: CallbackQuery):
+    if not api_docs_allowed():
+        return await cq.answer("⚠️ API Docs is currently unavailable.", show_alert=True)
+    logs = await asyncio.to_thread(
+        developer_api.recent_logs, api_logs_col, cq.from_user.id
+    )
+    if not logs:
+        body = (
+            "<blockquote>📭 <b>No requests yet</b><br>"
+            "As soon as your key calls the API, every request appears here.</blockquote>"
+        )
+    else:
+        lines = []
+        for raw in logs:
+            item = developer_api.log_summary(raw)
+            mark = "🟢" if item["success"] else "🔴"
+            code = f" · <code>{item['status_code']}</code>" if item["status_code"] else ""
+            duration = f" · {int(item['duration_ms'])} ms" if item.get("duration_ms") else ""
+            lines.append(
+                f"• {mark} <b>{escape(item['action'])}</b> "
+                f"<code>{escape(item['method'])}</code>{code}<br>"
+                f"  <i>{escape(item['when'])}{duration}</i>"
+            )
+        body = "<blockquote>" + "<br>".join(lines) + "</blockquote>"
+    text = (
+        "<h2>🧾 API Logs</h2>"
+        f"{body}"
+        "<p>👇 <i>Last requests made with your key.</i></p>"
+    )
+    markup = InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="🔄 Refresh", callback_data="apidoc_logs")],
+        [premium_button(text="⬅️ Back", callback_data="apidoc")],
     ])
-    await cq.message.edit_text(tr(user, "coming_soon"), reply_markup=kb)
+    await safe_edit_or_send(bot, cq.message, text, reply_markup=markup)
     await cq.answer()
 
 

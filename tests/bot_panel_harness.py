@@ -40,6 +40,14 @@ class _Collection:
     @staticmethod
     def _match(doc, flt):
         for key, value in (flt or {}).items():
+            if key == "$or":
+                if not any(_Collection._match(doc, sub) for sub in value):
+                    return False
+                continue
+            if key == "$and":
+                if not all(_Collection._match(doc, sub) for sub in value):
+                    return False
+                continue
             if isinstance(value, dict):
                 continue
             if doc.get(key) != value:
@@ -87,8 +95,10 @@ class _Collection:
     def delete_one(self, *a, **k):
         return types.SimpleNamespace(deleted_count=0)
 
-    def delete_many(self, *a, **k):
-        return types.SimpleNamespace(deleted_count=0)
+    def delete_many(self, flt=None, *a, **k):
+        before = len(self.docs)
+        self.docs = [d for d in self.docs if not self._match(d, flt)]
+        return types.SimpleNamespace(deleted_count=before - len(self.docs))
 
     def count_documents(self, flt=None):
         return sum(1 for d in self.docs if self._match(d, flt))
@@ -143,6 +153,8 @@ from aiogram.fsm.storage.memory import MemoryStorage  # noqa: E402
 import bot as bot_module  # noqa: E402
 import auto_pay  # noqa: E402
 import gateway_settings  # noqa: E402
+import developer_api  # noqa: E402
+from datetime import datetime, timezone  # noqa: E402
 from test_allapps_and_server4 import FakeMessage  # noqa: E402
 
 ADMIN_ID = 9999
@@ -392,6 +404,79 @@ async def main():
     assert cleared_upi.answers, "no UPI clear confirmation"
     assert not gateway_settings.get_settings(bot_module.settings_col, use_cache=False).get("upi_api_key")
     print("GATEWAY CLEAR OK")
+
+    # 18. Binance API key + secret are editable from the same panel.
+    await invoke_callback("pset_binance_key")
+    saved_bn = await invoke_message("panel-binance-key-1122", handler_name="admin_binance_key")
+    assert saved_bn.answers, "no Binance key confirmation"
+    await invoke_callback("pset_binance_secret")
+    saved_bn_secret = await invoke_message("panel-binance-secret-3344",
+                                           handler_name="admin_binance_secret")
+    assert saved_bn_secret.answers, "no Binance secret confirmation"
+    stored = gateway_settings.get_settings(bot_module.settings_col, use_cache=False)
+    assert stored.get("binance_api_key") == "panel-binance-key-1122", stored
+    assert stored.get("binance_secret") == "panel-binance-secret-3344", stored
+    bn_key, bn_secret = auto_pay.binance_credentials()
+    assert (bn_key, bn_secret) == ("panel-binance-key-1122", "panel-binance-secret-3344")
+    masked_bn = gateway_settings.status("binance_secret", bot_module.settings_col)[0]
+    assert masked_bn.endswith("3344") and "panel-binance" not in masked_bn, masked_bn
+    panel = await invoke_callback("pset_back")
+    assert "1122" in panel.message.text and "3344" in panel.message.text, panel.message.text
+    assert "panel-binance" not in panel.message.text, panel.message.text
+    cleared_bn = await invoke_callback("pset_binance_clear")
+    assert cleared_bn.toasts, "no Binance clear confirmation"
+    stored = gateway_settings.get_settings(bot_module.settings_col, use_cache=False)
+    assert not stored.get("binance_api_key") and not stored.get("binance_secret"), stored
+    print("BINANCE KEYS OK", bn_key, masked_bn)
+
+    # 19. Developer API: the dashboard screen is live, and a user can create /
+    #     reset / revoke a key and read the request log — same store as the
+    #     website (api_keys / api_logs), same TGAS2 key format.
+    docs = await invoke_callback("api_docs", user_id=ADMIN_ID)
+    assert docs.message.text and "Developer API" in docs.message.text, docs.message.text
+    assert "Not created" in docs.message.text, docs.message.text
+    labels = [b.text for row in docs.message.reply_markup.inline_keyboard for b in row]
+    urls = [b.url for row in docs.message.reply_markup.inline_keyboard for b in row if b.url]
+    assert any("API Documentation" in label for label in labels), labels
+    assert developer_api.docs_url() in urls, urls
+    print("API DOCS SCREEN OK", labels)
+
+    created = await invoke_callback("apidoc_create", user_id=ADMIN_ID)
+    keys = bot_module.api_keys_col.find({"user_id": str(ADMIN_ID)})
+    keys = list(keys)
+    assert len(keys) == 1, keys
+    key = str(keys[0].get("_id"))
+    assert key.startswith(f"TGAS{developer_api.api_server_tag()}"), key
+    assert keys[0].get("user_telegram") == ADMIN_ID, keys[0]
+    assert key in created.message.text, created.message.text
+    copy_buttons = [b.copy_text.text for row in created.message.reply_markup.inline_keyboard
+                    for b in row if getattr(b, "copy_text", None)]
+    assert key in copy_buttons, copy_buttons
+    print("API KEY CREATE OK", developer_api.mask_key(key))
+
+    # Request log written by the website API is visible in the bot.
+    bot_module.api_logs_col.insert_one({
+        "_id": "log-1", "api_key_id": key, "user_id": str(ADMIN_ID),
+        "user_telegram": ADMIN_ID, "action": "get_balance", "method": "GET",
+        "query": {}, "status_code": 200, "success": True,
+        "created_at": datetime.now(timezone.utc), "duration_ms": 42,
+    })
+    logs = await invoke_callback("apidoc_logs", user_id=ADMIN_ID)
+    assert "get_balance" in logs.message.text, logs.message.text
+    assert "42 ms" in logs.message.text, logs.message.text
+    print("API LOGS OK")
+
+    reset = await invoke_callback("apidoc_reset", user_id=ADMIN_ID)
+    keys = list(bot_module.api_keys_col.find({"user_id": str(ADMIN_ID)}))
+    assert len(keys) == 1, keys
+    new_key = str(keys[0].get("_id"))
+    assert new_key != key and new_key in reset.message.text, (new_key, reset.message.text)
+    print("API KEY RESET OK")
+
+    revoked = await invoke_callback("apidoc_revoke", user_id=ADMIN_ID)
+    assert not list(bot_module.api_keys_col.find({"user_id": str(ADMIN_ID)})), "key not revoked"
+    assert "Not created" in revoked.message.text, revoked.message.text
+    print("API KEY REVOKE OK")
 
     # 13. Server 2: an OTP must always produce a sales-channel + admin log.
     #     (This used to die on an undefined `inr_price`, so nothing was sent.)
