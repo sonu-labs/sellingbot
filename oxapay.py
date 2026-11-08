@@ -11,9 +11,10 @@ API_KEY = OXAPAY_API_KEY
 CREATE_URL = "https://api.oxapay.com/v1/payment/invoice"
 STATUS_URL = "https://api.oxapay.com/v1/payment/status"
 
-def create_invoice(amount_usd: float, order_id: str):
-    """Create an OxaPay invoice."""
-    if not API_KEY:
+def create_invoice(amount_usd: float, order_id: str, *, api_key: str | None = None):
+    """Create an OxaPay invoice (a cloned store may pass its own key)."""
+    api_key = api_key or API_KEY
+    if not api_key:
         return {"success": False, "error": "OxaPay API key is not configured"}
     payload = {
         "amount": amount_usd,
@@ -30,7 +31,7 @@ def create_invoice(amount_usd: float, order_id: str):
     }
 
     headers = {
-        "merchant_api_key": API_KEY,
+        "merchant_api_key": api_key,
         "Content-Type": "application/json"
     }
 
@@ -52,14 +53,15 @@ def create_invoice(amount_usd: float, order_id: str):
         logger.error(f"Connection Error: {e}")
         return {"success": False, "error": str(e)}
 
-def check_invoice(track_id: str):
-    """Check an OxaPay invoice status."""
-    if not API_KEY:
+def check_invoice(track_id: str, *, api_key: str | None = None):
+    """Check an OxaPay invoice status (a cloned store may pass its own key)."""
+    api_key = api_key or API_KEY
+    if not api_key:
         return {"status": 500, "message": "OxaPay API key is not configured"}
     url = f"https://api.oxapay.com/v1/payment/{track_id}"
     
     headers = {
-        "merchant_api_key": API_KEY,
+        "merchant_api_key": api_key,
         "Content-Type": "application/json"
     }
 
