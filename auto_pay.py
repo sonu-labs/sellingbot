@@ -61,9 +61,16 @@ def binance_credentials():
         return str(BINANCE_API_KEY or ""), str(BINANCE_SECRET or "")
 
 
-def create_upi_invoice(amount: float):
-    """Create a UPI order. Returns dict with success/order_id/qr_url or error."""
-    api_key, api_url = upi_credentials()
+def create_upi_invoice(amount: float, *, api_key: str | None = None,
+                       api_url: str | None = None):
+    """Create a UPI order. Returns dict with success/order_id/qr_url or error.
+
+    ``api_key`` / ``api_url`` let a cloned store use its own gateway account;
+    when they are omitted the main bot's panel credentials are used.
+    """
+    if not api_key:
+        api_key, default_url = upi_credentials()
+        api_url = api_url or default_url
     if not api_key:
         logger.error("UPI gateway key is not set (admin panel / env)")
         return {"success": False, "error": "UPI gateway is temporarily unavailable"}
@@ -80,9 +87,12 @@ def create_upi_invoice(amount: float):
         return {"success": False, "error": str(e)}
 
 
-def verify_upi_invoice(order_id: str):
+def verify_upi_invoice(order_id: str, *, api_key: str | None = None,
+                       api_url: str | None = None):
     """Verify a UPI order. Returns True if paid."""
-    api_key, api_url = upi_credentials()
+    if not api_key:
+        api_key, default_url = upi_credentials()
+        api_url = api_url or default_url
     if not api_key:
         logger.error("UPI gateway key is not set (admin panel / env)")
         return False
@@ -203,13 +213,16 @@ def verify_fampay_invoice(reference: str, api_key: str | None = None):
 
 
 # ================= Binance Pay =================
-def get_binance_pay_transactions():
+def get_binance_pay_transactions(*, api_key: str | None = None,
+                                api_secret: str | None = None):
     """Fetch last 7 days of Binance Pay transactions.
 
     The key + secret are resolved on every call, so an admin rotation in
     Admin -> Payment Settings applies to the next deposit without a redeploy.
+    A cloned store may pass its own key/secret instead.
     """
-    api_key, api_secret = binance_credentials()
+    if not api_key or not api_secret:
+        api_key, api_secret = binance_credentials()
     if not api_key or not api_secret:
         logger.error("Binance API key/secret are not set (admin panel / env)")
         return {"data": []}
@@ -225,12 +238,13 @@ def get_binance_pay_transactions():
         return {"data": []}
 
 
-def verify_binance_order(order_or_txn_id: str):
+def verify_binance_order(order_or_txn_id: str, *, api_key: str | None = None,
+                         api_secret: str | None = None):
     """
     Look for a matching Binance Pay transaction by orderId or transactionId.
     Returns dict with success/amount/currency/payer_name, or success=False.
     """
-    data = get_binance_pay_transactions()
+    data = get_binance_pay_transactions(api_key=api_key, api_secret=api_secret)
     for tx in data.get("data", []):
         if str(tx.get("orderId")) == order_or_txn_id or str(tx.get("transactionId")) == order_or_txn_id:
             return {
@@ -248,6 +262,8 @@ def verify_cwallet_payment(
     *,
     expected_currency: str = "USDT",
     expected_amount: float | None = None,
+    api_key: str | None = None,
+    api_url: str | None = None,
 ):
     """Verify one Cwallet transaction through the merchant API.
 
@@ -265,6 +281,9 @@ def verify_cwallet_payment(
         }
 
     cwallet_key, cwallet_url = cwallet_credentials()
+    if api_key:
+        cwallet_key = api_key
+        cwallet_url = api_url or cwallet_url
     if not cwallet_key:
         logger.error("Cwallet API key is not set (admin panel / env)")
         return {

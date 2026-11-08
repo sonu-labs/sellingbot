@@ -486,7 +486,7 @@ async def main():
     clone_system.invalidate()
     hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
     assert "Clone Bots" in hub.message.text, hub.message.text
-    assert "Fallback API Key" in hub.message.text, hub.message.text
+    assert "Fallback API key" in hub.message.text, hub.message.text
     assert "Total users" in hub.message.text and "Total sales" in hub.message.text
     for n in (1, 2, 3):
         assert f"Clone {n}" in [b.text for row in hub.message.reply_markup.inline_keyboard
@@ -518,7 +518,7 @@ async def main():
                                   "111222333:" + "C" * 35)
         raise AssertionError("second clone allowed for the same user")
     except ValueError as exc:
-        assert "1 user" in str(exc), exc
+        assert "only one" in str(exc), exc
     card = await invoke_callback("myclone", user_id=user_id)
     assert "My Bot" in card.message.text, card.message.text
     assert "@user_own_bot" in card.message.text, card.message.text
@@ -553,17 +553,27 @@ async def main():
                                     settings_col=bot_module.settings_col,
                                     owner_id=ADMIN_ID, title="Clone Demo")
     clone_system_mod.update_clone_settings(
-        app.cols["settings"], upi_id="clone@upi", upi_name="Clone Payee",
-        cwallet_id="5551234", support="clone_support_handle", markup=10,
+        app.cols["settings"], bot_name="Sonu Store", support="clone_support_handle",
+        markup=10,
     )
+    clone_pay_mod = clone_system_mod.clone_pay
+    clone_pay_mod.set_payment_field(app.cols["settings"], "fampay_upi", "clone@fam")
+    clone_pay_mod.set_payment_field(app.cols["settings"], "fampay_key", "FAMPAYKEY123")
     menu = clone_system_mod.main_menu_markup()
     labels = [[b.text for b in row] for row in menu.inline_keyboard]
     assert labels[0] == ["Buy Telegram Account"], labels
     assert labels[1] == ["Recharge", "Account"], labels
-    assert labels[2] == ["More", "Support"], labels
+    assert labels[2] == ["Refer & Earn", "More"], labels
+    assert labels[3] == ["Support"], labels
     callback_data = [b.callback_data for row in menu.inline_keyboard for b in row]
     assert "cl_buy" in callback_data, callback_data
+    more_labels = [[b.text for b in row]
+                   for row in clone_system_mod.more_markup().inline_keyboard]
+    assert more_labels[0] == ["Balance", "Transfer Balance"], more_labels
+    assert more_labels[1] == ["Redeem", "History"], more_labels
+    assert more_labels[2] == ["Settings"], more_labels
     print("CLONE MENU OK", labels)
+    print("CLONE MORE MENU OK", more_labels)
 
     fake_countries = {"countries": {
         "IN": {"name": "India", "code": "IN", "qty": 12, "price": "0.30"},
@@ -582,17 +592,19 @@ async def main():
         return types.SimpleNamespace(message_id=1)
 
     app.bot.send_message = _clone_send
-    clone_system_mod.api_countries = lambda base, key, markup=0: rows
-    clone_system_mod.api_buy = lambda base, key, code: {
+    import clone_app as clone_app_mod
+    clone_app_mod.api_countries = lambda base, key, markup=0: rows
+    clone_app_mod.api_buy = lambda base, key, code: {
         "Number": "919812345678", "price": "0.30", "order_id": "api-1",
     }
-    clone_system_mod.api_code = lambda base, key, number: {"code": "777888", "pass": "pw1"}
+    clone_app_mod.api_code = lambda base, key, number: {"code": "777888", "pass": "pw1"}
 
     clone_calls = []
 
     async def clone_invoke(data, user_id=ADMIN_ID, message=None):
         call = _Call(data, user_id, message or FakeMessage(chat_id=user_id, user_id=user_id))
-        state = _state(user_id=user_id)
+        state = FSMContext(storage=app.dp.storage,
+                           key=StorageKey(bot_id=7, chat_id=user_id, user_id=user_id))
         for handler in app.dp.callback_query.handlers:
             matched = True
             for flt in handler.filters:
@@ -644,6 +656,103 @@ async def main():
     channels = [chat for chat, _t in sent_clone]
     assert "-100777" in channels and "-100888" in channels, channels
     print("CLONE CODE LOG OK", channels)
+
+    # 22. Owner panel: sectioned, English, no “Clone #” banner.
+    panel = await clone_invoke("cl_admin")
+    assert "Admin Control Panel" in panel.message.text, panel.message.text
+    assert "Clone #" not in panel.message.text, panel.message.text
+    panel_labels = [b.text for row in panel.message.reply_markup.inline_keyboard for b in row]
+    for expected in ("Business", "API & Stock", "Payments", "Pricing", "Settings",
+                     "Statistics"):
+        assert expected in panel_labels, panel_labels
+    payments = await clone_invoke("cl_adm:payments")
+    assert "Payments" in payments.message.text, payments.message.text
+    fampay_screen = await clone_invoke("cl_adm:pay:fampay")
+    assert "Setup Guide" in fampay_screen.message.text, fampay_screen.message.text
+    assert "fampay.rulebreaker.cc" in fampay_screen.message.text
+    pricing = await clone_invoke("cl_adm:pricing")
+    assert "Profit" in pricing.message.text, pricing.message.text
+    print("CLONE ADMIN SECTIONS OK", panel_labels)
+
+    # 24. Language switch works inside the clone.
+    await clone_invoke("cl_lang:ru")
+    russian = clone_system_mod.main_menu_markup({"language": "ru"})
+    ru_labels = [b.text for row in russian.inline_keyboard for b in row]
+    assert ru_labels != labels, ru_labels
+    await clone_invoke("cl_lang:en")
+    print("CLONE LANGUAGE OK", ru_labels[0])
+
+    # 23. Dashboard name: the user's real name + the bot's own name.
+    clone_system_mod.update_clone_settings(app.cols["settings"], bot_name="Sonu Store")
+    home = await clone_invoke("cl_home")
+    assert "Sonu Store" in home.message.text, home.message.text
+    assert "Welcome, " in home.message.text, home.message.text
+    assert "Friend" not in home.message.text, home.message.text
+    print("CLONE DASHBOARD NAME OK")
+
+    # 25. Automatic FamPay recharge: owner key + UTR verification (faked).
+    import clone_pay as clone_pay_mod
+    clone_pay_mod.set_payment_field(app.cols["settings"], "fampay_upi", "clone@fam")
+    clone_pay_mod.set_payment_field(app.cols["settings"], "fampay_key", "FAMPAYKEY123")
+    clone_pay_mod.verify_fampay = lambda cfg, ref: {
+        "success": True, "received": True, "amount": 500, "currency": "INR",
+    }
+    recharge = await clone_invoke("cl_recharge")
+    assert "FamPay UPI" in recharge.message.text, recharge.message.text
+    await clone_invoke("cl_pay:fampay")
+
+    async def clone_send_text(text, user_id=ADMIN_ID):
+        msg = FakeMessage(chat_id=user_id, user_id=user_id, text=text)
+        key = StorageKey(bot_id=7, chat_id=user_id, user_id=user_id)
+        state = FSMContext(storage=app.dp.storage, key=key)
+        raw_state = await app.dp.storage.get_state(key)
+        for handler in app.dp.message.handlers:
+            matched = True
+            for flt in handler.filters:
+                try:
+                    if not await flt.call(msg, raw_state=raw_state):
+                        matched = False
+                        break
+                except TypeError:
+                    try:
+                        if not await flt.call(msg):
+                            matched = False
+                            break
+                    except Exception:
+                        matched = False
+                        break
+                except Exception:
+                    matched = False
+                    break
+            if matched:
+                kwargs = {"state": state} if "state" in handler.params else {}
+                await handler.call(msg, **kwargs)
+                return msg
+        raise AssertionError(f"clone: no message handler for {text!r}")
+
+    before = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    paid_msg = await clone_send_text("123456789012")
+    after = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    assert round(after - before, 2) == 500.0, (before, after)
+    assert any("Payment Verified" in (m.text or "") for m in paid_msg.answers), \
+        [m.text for m in paid_msg.answers]
+    print("CLONE FAMPAY RECHARGE OK", before, after)
+
+    # 26. Manual UPI recharge: owner gets an Approve / Reject card.
+    clone_pay_mod.set_payment_field(app.cols["settings"], "manual_upi_id", "owner@upi")
+    await clone_invoke("cl_recharge")
+    await clone_invoke("cl_pay:manual_upi")
+    sent_clone.clear()
+    await clone_send_text("250 998877665544")
+    pending = app.cols["deposits"].find_one({"reference": "998877665544"})
+    assert pending and pending["status"] == "pending", pending
+    assert any("New Deposit Request" in t for _c, t in sent_clone), sent_clone
+    before = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    approved = await clone_invoke("cl_dep_ok:" + str(pending["_id"]), user_id=ADMIN_ID)
+    after = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    assert round(after - before, 2) == 250.0, (before, after)
+    assert app.cols["deposits"].find_one({"_id": pending["_id"]})["status"] == "approved"
+    print("CLONE MANUAL APPROVAL OK", before, after)
 
     # Each clone keeps its own data: slot 2 must not see slot 1's users.
     other = clone_system_mod.clone_collections(bot_module.db, 2)

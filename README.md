@@ -68,42 +68,98 @@ Keep production credentials out of source control. Existing integrations read cr
 
 ## Clone bots
 
-Har clone apna **alag bot** hai — apna token, apna owner, apna data
-(`clone{n}_users`, `clone{n}_orders`, `clone{n}_deposits`, `clone{n}_settings`).
-Clone main bot ki MongoDB ko touch nahi karta: stock sirf **HTTP** par main bot
-ki Developer API se aata hai (`action=getNumber` etc.).
+A clone is a **complete second store bot** on the buyer's own token. Everything a
+user sees is **English only** and styled exactly like the main bot (Rich Messages,
+Premium emoji, languages, currencies).
 
-**User ka flow (main bot me):** `More → 🤖 My Own Bot` → BotFather token bhejo →
-bot turant start, aur **wahi user us clone ka owner/admin** hai. **1 user sirf 1
-clone** bana sakta hai (doosra token bhejne par saaf error).
+### How a user gets one
 
-**Clone ke andar (`/admin`, sirf owner):** 🔑 API Key (main bot ke `API Docs` se
-banao; yahi stock kharidti hai), 🌐 API endpoint, 📈 **profit %**, sales/admin
-channel, support username, UPI + payee, Cwallet ID, min deposit, maintenance.
-Wahan live stats bhi dikhte hain — users, orders, sales.
+`More → 🤖 My Own Bot` (or `/mybot`) → send the @BotFather token → the bot starts
+immediately and **that user becomes its owner/admin**. Rules:
 
-**Main bot ka admin panel (`Admin Panel → 🤖 Clone Bots`):** har clone ek card
-me — bot username, owner, 🟢/⚪ status, **total users, orders aur kul sales**,
-plus start / restart / stop / delete. Koi clone crash ho to uski wajah
-(`Last error`) bhi wahan dikhti hai. Agar kisi clone ne apni key nahi lagayi to
-panel ki **fallback key** use hoti hai.
+* **one user = one clone bot**, and one token can never run twice;
+* the clone keeps its own data — `clone<n>_users`, `clone<n>_orders`,
+  `clone<n>_deposits`, `clone<n>_settings`; the main wallet is never touched;
+* the only link to the main bot is **HTTP**: the clone buys stock from the public
+  Developer API with an API key its owner pastes inside his own panel.
 
-**Restart:** worker restart hone par har clone apne owner ko chhota message
-bhejta hai — `✅ Bot Restarted Successfully` (pehli baar start par nahi).
+### Inside the clone
 
-**Clone user ka menu:** **Buy Telegram Account** (seedha country list, koi
-server picker nahi) · **Recharge** · **Account** · **More** · **Support**.
-Recharge abhi **manual approval** hai — user amount + reference bhejta hai,
-owner Approve/Reject karta hai. Har buy ka log sales + admin channel me jata
-hai; premium emoji filhaal sirf admin/owner side use hote hain.
+Dashboard shows the **clone bot's own name** (from `getMe`) and the user's **real
+first name** — the owner can rename the store any time in
+`/admin → 💼 Business → 🏪 Bot Name`.
 
-**Pricing:** `₹ = provider USD × 1.2 × 100 × (1 + profit%/100)`; API price
-already marked up hai to wahan sirf `× 100 × (1 + profit%/100)`.
+Menus (identical layout to the main bot):
 
-Slots env se bhi pre-provision kar sakte ho (`CLONE_SLOTS`,
-`CLONE_BOT_TOKEN1..3`, optional `CLONE_OWNER1..3`) — **panel ki value jeetti
-hai**. Ek clone crash ya token revoke hone par sirf wahi clone band hota hai,
-main bot chalta rehta hai; shutdown par sab clones gracefully stop hote hain.
+```
+✈️ Buy Telegram Account
+💳 Recharge          | 👤 Account
+🎁 Refer & Earn      | ➕ More
+👨‍💻 Support
+```
+
+```
+More → 💸 Balance | 🔁 Transfer Balance
+       🎟 Redeem  | 📑 History
+       ⚙️ Settings   (language · currency)
+```
+
+`Buy Telegram Account` goes **straight to the country list** (no server picker),
+cheapest first, 20 per page with the `• N •` page marker.
+
+### Owner panel (`/admin`, sections like the main bot)
+
+| Section | What it does |
+| --- | --- |
+| 💼 **Business** | bot name, support username, sales + admin log channels |
+| 🔑 **API & Stock** | the owner's own Developer API key and endpoint (`TGAS…`, stored masked) |
+| 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · Cwallet · OxaPay · Manual UPI |
+| 🏷 **Pricing** | profit %, minimum deposit, referral %, gift-code creation |
+| ⚙️ **Settings** | maintenance mode, gift codes, test log |
+| 📊 **Statistics** | live users, orders, sales, recharges, pending deposits, codes |
+
+Pricing: `₹ = provider USD × 1.2 × 100 × (1 + profit%/100)`; API prices are already
+marked up, so there the clone only adds `× 100 × (1 + profit%/100)`.
+
+### Payments (owner's own accounts)
+
+Every provider screen carries a short **English setup guide**, so the owner needs
+no outside help:
+
+* **FamPay** — API key from `fampay.rulebreaker.cc`, own UPI ID, payee name and a
+  QR photo; the buyer submits the UTR/transaction id and the bot verifies it
+  automatically (one UTR = one credit), exactly like the main bot.
+* **UPI Gateway** — key + endpoint; the bot creates the order, shows the QR and
+  verifies the order id (plus a background re-check).
+* **Binance Pay** — API key + HMAC secret; the buyer sends the order id.
+* **Cwallet** — merchant API key (+ URL); the buyer sends the USDT txid.
+* **OxaPay** — merchant key; the bot creates an all-crypto invoice and re-checks it.
+* **Manual UPI** — no API: the owner gets an Approve / Reject card for every
+  request and credits the wallet by hand.
+
+Only configured providers appear in `💳 Recharge`; verified references are stored in
+the clone's own `deposits` ledger so **nothing can be credited twice**.
+
+### Restart, crash and management
+
+* On boot every saved clone is started; a worker restart messages each owner
+  `✅ Bot Restarted Successfully` (never on the very first start).
+* A dead clone records the reason and only that clone stops — the main bot keeps
+  running; shutdown stops all clones gracefully.
+* `Admin Panel → 🤖 Clone Bots` in the **main** bot lists every clone with its bot
+  username, owner, live status, **total users, orders, sales and recharges**, plus
+  **start / restart / stop / delete**. A masked fallback API key and the default
+  profit can also be set there for clones whose owner has not configured their own.
+
+### Modules & env
+
+`clone_core.py` (slots, wallet, pricing, API client) · `clone_pay.py` (gateways +
+guides) · `clone_ui.py` (screens) · `clone_app.py` (`CloneApp`) ·
+`clone_flows.py` (recharge + owner panel) · `clone.py` (admin hub, “My Own Bot”,
+lifecycle).
+
+Slots can be pre-provisioned from env (`CLONE_SLOTS`, `CLONE_BOT_TOKEN1..3`,
+optional `CLONE_OWNER1..3`) — **panel values win**.
 
 ## Admin
 
