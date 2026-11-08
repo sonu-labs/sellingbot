@@ -383,21 +383,6 @@ def binance_pay_text(cfg: dict, user: dict | None = None) -> str:
     )
 
 
-def cwallet_pay_text(cfg: dict, user: dict | None = None) -> str:
-    return (
-        "<h2>🪙 Pay with USDT (Cwallet)</h2>"
-        "<blockquote>"
-        "1. Send USDT to the store's Cwallet account<br>"
-        "2. Copy the <b>transaction ID (txid)</b><br>"
-        "3. Send the txid here — verification is automatic"
-        "</blockquote>"
-        "<blockquote>"
-        f"💱 <b>Rate:</b> <code>1 USDT = ₹{i18n.USD_RATE:,.0f}</code><br>"
-        f"💵 <b>Minimum:</b> <code>{MIN_USDT} USDT</code>"
-        "</blockquote>"
-    )
-
-
 def manual_pay_text(cfg: dict, user: dict | None = None) -> str:
     return (
         "<h2>📝 Pay with UPI (Manual)</h2>"
@@ -490,7 +475,12 @@ def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
             f"🏪 <b>Bot name:</b> <code>{_esc(cfg.get('bot_name') or 'bot default')}</code><br>"
             f"👨‍💻 <b>Support:</b> <code>{_esc(cfg.get('support') or 'not set')}</code><br>"
             f"📢 <b>Sales channel:</b> <code>{_esc(cfg.get('sales_channel') or 'not set')}</code><br>"
-            f"🛠 <b>Admin channel:</b> <code>{_esc(cfg.get('admin_channel') or 'not set')}</code>"
+            f"🛠 <b>Admin channel:</b> <code>{_esc(cfg.get('admin_channel') or 'not set')}</code><br>"
+            f"✈️ <b>Updates channel:</b> "
+            f"<code>{_esc(cfg.get('updates_channel') or 'not set')}</code>"
+            "</blockquote>"
+            "<blockquote>The <b>updates channel</b> handle is printed on every public "
+            "card. Leave it empty and the card shows your bot's name instead."
             "</blockquote>"
             "<p>👇 <i>Tap a field to change it:</i></p>"
         )
@@ -506,8 +496,10 @@ def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
             "</blockquote>"
             "<blockquote>"
             f"🔑 <b>API key:</b> <code>{_esc(masked)}</code><br>"
-            f"🌐 <b>Endpoint:</b> <code>{_esc(cfg.get('api_base') or 'default')}</code>"
+            "🔗 <b>Connection:</b> <code>secured default</code>"
             "</blockquote>"
+            "<blockquote>The connection is fixed and secured by the store — nothing to "
+            "set here and nothing to share.</blockquote>"
             "<p>👇 <i>Without a key the shop shows “Service busy”.</i></p>"
         )
     if section == "payments":
@@ -583,12 +575,13 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
                             callback_data="cl_set:sales_channel")],
             [premium_button(text=f"🛠 Admin Channel: {_short(cfg.get('admin_channel'))}",
                             callback_data="cl_set:admin_channel")],
+            [premium_button(text=f"✈️ Updates Channel: {_short(cfg.get('updates_channel'))}",
+                            callback_data="cl_set:updates_channel")],
         ]
     elif section == "api":
         rows = [
             [premium_button(text="🔑 Set / Replace API Key", callback_data="cl_set:api_key",
                             icon_custom_emoji_id=API_DOCS_EMOJI_ID)],
-            [premium_button(text="🌐 API Endpoint", callback_data="cl_set:api_base")],
         ]
     elif section == "payments":
         rows = []

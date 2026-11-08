@@ -15,7 +15,7 @@ Rules
 * the owner sets his **own** stock API key and profit % inside his clone:
   ``/admin`` → 🔑 API & Stock · 🏷 Pricing;
 * the owner sets his **own** payment accounts (FamPay, UPI gateway, Binance
-  Pay, Cwallet, OxaPay, manual UPI) with a built-in guide;
+  Pay, OxaPay, manual UPI) with a built-in guide;
 * the main bot's admin panel lists every clone with live users / orders / sales
   and can start, restart, stop or delete it;
 * a worker restart messages every clone owner ``✅ Bot Restarted Successfully``
@@ -81,7 +81,6 @@ from clone_core import (  # noqa: F401  (re-exported for bot.py / tests / harnes
     reason_short,
     save_slot,
     set_api_base,
-    set_clone_api_base,
     set_clone_api_key,
     set_default_markup,
     set_master_api_key,
@@ -615,7 +614,7 @@ def mybot_text(slot: dict | None, stats: dict, *, bot_name: str = "") -> str:
             "<blockquote>"
             "🗝 <b>You need:</b> a bot token from @BotFather<br>"
             "🔑 <b>API key:</b> you add it inside your own bot (<code>/admin</code>)<br>"
-            "💳 <b>Payments:</b> your own FamPay / UPI / Binance / Cwallet / OxaPay keys"
+            "💳 <b>Payments:</b> your own FamPay / UPI / Binance / OxaPay keys"
             "</blockquote>"
             "<p>👇 <i>Send your token and your bot goes live:</i></p>"
         )
@@ -734,7 +733,7 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
             "<blockquote>"
             "🔑 Now open your bot and send <code>/admin</code> — add your <b>API key</b>, "
             "<b>profit %</b> and <b>payment methods</b>.<br>"
-            "💳 Payments: FamPay · UPI Gateway · Binance Pay · Cwallet · OxaPay · Manual UPI"
+            "💳 Payments: FamPay · UPI Gateway · Binance Pay · OxaPay · Manual UPI"
             "</blockquote>"
             "<p>👇 <i>Open the bot and tap start:</i></p>",
             parse_mode="HTML",
@@ -759,7 +758,7 @@ __all__ = [
     "slot_config", "slot_markup", "slot_numbers", "slot_text", "start_slot",
     "stop_all", "stop_slot", "token_in_use", "update_clone_settings",
     "validate_token", "more_markup", "countries_markup", "available_methods",
-    "set_clone_api_key", "set_clone_api_base",
+    "set_clone_api_key",
     "provider_ready",
     "PROVIDERS", "PROVIDER_ORDER", "clone_pay",
 ]

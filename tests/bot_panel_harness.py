@@ -552,6 +552,7 @@ async def main():
     app = clone_system_mod.CloneApp(1, token, db=bot_module.db,
                                     settings_col=bot_module.settings_col,
                                     owner_id=ADMIN_ID, title="Clone Demo")
+    app.username = "sonu_store_bot"          # normally resolved from getMe()
     clone_system_mod.update_clone_settings(
         app.cols["settings"], bot_name="Sonu Store", support="clone_support_handle",
         markup=10,
@@ -655,7 +656,14 @@ async def main():
     code_view = await clone_invoke("cl_code:clone-order-2")
     channels = [chat for chat, _t in sent_clone]
     assert "-100777" in channels and "-100888" in channels, channels
+    card_text = next(t for c, t in sent_clone if c == "-100777")
+    assert "@sonu_store_bot" in card_text, card_text      # this clone's own bot
+    assert "@TGAForu" not in card_text, card_text          # never the main store
+    assert "@TGAStore1Bot" not in card_text, card_text
+    assert "@sonu_updates" not in card_text, card_text     # no channel set yet
+    assert "Sonu Store" in card_text, card_text            # falls back to bot name
     print("CLONE CODE LOG OK", channels)
+    print("CLONE CARD FOOTER OK", card_text.rsplit("<p>", 1)[-1][:80])
 
     # 22. Owner panel: sectioned, English, no “Clone #” banner.
     panel = await clone_invoke("cl_admin")
@@ -670,6 +678,17 @@ async def main():
     fampay_screen = await clone_invoke("cl_adm:pay:fampay")
     assert "Setup Guide" in fampay_screen.message.text, fampay_screen.message.text
     assert "fampay.rulebreaker.cc" in fampay_screen.message.text
+    assert "Cwallet" not in payments.message.text, payments.message.text
+    pay_rows = [b.text for row in payments.message.reply_markup.inline_keyboard for b in row]
+    assert any("OxaPay" in text for text in pay_rows), pay_rows
+    assert not any("Cwallet" in text for text in pay_rows), pay_rows
+    oxa = await clone_invoke("cl_adm:pay:oxapay")
+    assert "invoice" in oxa.message.text.lower(), oxa.message.text
+    assert "no wallet address" in oxa.message.text.lower(), oxa.message.text
+    body = await clone_invoke("cl_adm:api")
+    assert "api/v1" not in body.message.text, body.message.text
+    assert "Endpoint" not in body.message.text, body.message.text
+    print("CLONE PAYMENT/API PRIVACY OK")
     pricing = await clone_invoke("cl_adm:pricing")
     assert "Profit" in pricing.message.text, pricing.message.text
     print("CLONE ADMIN SECTIONS OK", panel_labels)
@@ -753,6 +772,21 @@ async def main():
     assert round(after - before, 2) == 250.0, (before, after)
     assert app.cols["deposits"].find_one({"_id": pending["_id"]})["status"] == "approved"
     print("CLONE MANUAL APPROVAL OK", before, after)
+
+    # 24b. Owner sets his own updates channel → it lands in the card footer.
+    prompt = await clone_invoke("cl_set:updates_channel")
+    assert "Updates Channel" in prompt.message.text, prompt.message.text
+    await clone_send_text("@sonu_updates")
+    cfg = clone_system_mod.clone_settings(app.cols["settings"])
+    assert cfg.get("updates_channel") == "@sonu_updates", cfg.get("updates_channel")
+    footer = app.card_footer()
+    assert "@sonu_updates" in footer and "@sonu_store_bot" in footer, footer
+    assert "Sonu Store" not in footer, footer
+    # the endpoint can never be edited from a clone panel
+    stale = await clone_invoke("cl_set:api_base")
+    assert "API Endpoint" not in (stale.message.text or ""), stale.message.text
+    print("CLONE UPDATES CHANNEL OK", footer.split("||")[1][:40])
+
 
     # Each clone keeps its own data: slot 2 must not see slot 1's users.
     other = clone_system_mod.clone_collections(bot_module.db, 2)

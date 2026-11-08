@@ -12,8 +12,9 @@ UPI Gateway   payment-link gateway (jackdev.tech style): the bot creates an
               order, shows the QR, and verifies the order id automatically.
 Binance Pay   Binance Pay API key + HMAC secret; the buyer sends the order
               id, the bot looks it up in the last 7 days of transactions.
-Cwallet       Cwallet merchant API key; the buyer sends the USDT txid.
-OxaPay        all-crypto invoices; the buyer pays the generated invoice.
+OxaPay        all-crypto invoices. OxaPay never shows a wallet address: the
+              bot creates an invoice and the buyer pays it on the OxaPay
+              payment link — the bot re-checks that invoice automatically.
 Manual UPI    no API at all — the owner approves every payment by hand.
 ============  ===========================================================
 
@@ -55,9 +56,6 @@ FIELD_META: dict[str, tuple[str, str, bool]] = {
                         "https://bot.jackdev.tech/paymentlinkbot/api.php", False),
     "binance_key": ("🔑 Binance API Key", "Binance Pay / Spot API key.", True),
     "binance_secret": ("🔐 Binance Secret", "HMAC secret used to sign the request.", True),
-    "cwallet_key": ("🔑 Cwallet API Key", "Cwallet merchant API key (Bearer token).", True),
-    "cwallet_url": ("🌐 Cwallet URL", "Cwallet base URL, for example "
-                                     "https://cwallet.rulebreaker.cc", False),
     "oxapay_key": ("🔑 OxaPay API Key", "Merchant API key from oxapay.com.", True),
     "manual_upi_id": ("🏦 UPI ID", "UPI id you check yourself before approving.", False),
     "manual_upi_name": ("👤 Payee Name", "Payee name shown to the buyer.", False),
@@ -146,36 +144,10 @@ PROVIDERS: dict[str, dict] = {
             "<p>👇 <i>Set every field below:</i></p>"
         ),
     },
-    "cwallet": {
-        "title": "Cwallet USDT (Auto)",
-        "emoji": "🪙",
-        "tagline": "Cwallet merchant API · txid is verified automatically",
-        "fields": ["cwallet_key", "cwallet_url"],
-        "required": ["cwallet_key"],
-        "min": 10.0,
-        "guide": (
-            "<h2>🪙 Cwallet USDT — Setup Guide</h2>"
-            "<blockquote>"
-            "<b>Step 1 —</b> Open your Cwallet merchant panel "
-            "(default <code>cwallet.rulebreaker.cc</code>).<br>"
-            "<b>Step 2 —</b> Copy the <b>merchant API key</b>.<br>"
-            "<b>Step 3 —</b> Paste the key here; the URL is already filled, change it "
-            "only if your provider gave you another host.<br>"
-            "<b>Step 4 —</b> Done. The buyer sends USDT and submits the "
-            "<b>transaction id</b>; the bot verifies it and credits the wallet."
-            "</blockquote>"
-            "<blockquote>"
-            "⚡ <b>Automatic</b> · 🪙 <b>Currency:</b> USDT "
-            f"(1 USDT = ₹{INR_PER_USD:.0f})<br>"
-            f"💵 <b>Minimum:</b> <code>{MIN_USDT} USDT</code>"
-            "</blockquote>"
-            "<p>👇 <i>Set every field below:</i></p>"
-        ),
-    },
     "oxapay": {
         "title": "Crypto — OxaPay (Auto)",
         "emoji": "🌐",
-        "tagline": "All coins · invoice is checked automatically",
+        "tagline": "All coins · pay-link invoice (no address) · auto checked",
         "fields": ["oxapay_key"],
         "required": ["oxapay_key"],
         "min": 10.0,
@@ -185,9 +157,11 @@ PROVIDERS: dict[str, dict] = {
             "<b>Step 1 —</b> Sign up at <code>oxapay.com</code> and open "
             "<b>Dashboard → Merchant → API keys</b>.<br>"
             "<b>Step 2 —</b> Create a merchant API key and copy it.<br>"
-            "<b>Step 3 —</b> Paste it here.<br>"
-            "<b>Step 4 —</b> Done. The bot creates an invoice for the amount, the buyer "
-            "pays with any coin, and the wallet is credited automatically."
+            "<b>Step 3 —</b> Paste it here — nothing else is needed.<br>"
+            "<b>Step 4 —</b> Done. There is <b>no wallet address</b> to publish: the bot "
+            "creates an invoice for the amount and sends the buyer the OxaPay payment "
+            "link. He opens it, picks a coin (USDT, BTC, ETH, TRX, LTC …) and pays; the "
+            "invoice is re-checked automatically and the wallet is credited."
             "</blockquote>"
             "<blockquote>"
             "⚡ <b>Automatic</b> · 🌐 <b>Coins:</b> USDT, BTC, ETH, TRX, LTC …<br>"
@@ -221,7 +195,7 @@ PROVIDERS: dict[str, dict] = {
     },
 }
 
-PROVIDER_ORDER = ["fampay", "upi_gateway", "binance", "cwallet", "oxapay", "manual_upi"]
+PROVIDER_ORDER = ["fampay", "upi_gateway", "binance", "oxapay", "manual_upi"]
 
 
 # ===================== config helpers =====================
@@ -237,12 +211,12 @@ def set_payment_field(col, field: str, value) -> str | None:
     if field in {"fampay_upi", "manual_upi_id"}:
         if raw and (" " in raw or "@" not in raw):
             raise ValueError("That does not look like a UPI ID (for example name@fam).")
-    if field in {"upi_gateway_url", "cwallet_url"}:
+    if field == "upi_gateway_url":
         if raw and not raw.startswith(("http://", "https://")):
             raise ValueError("Send the full URL, starting with https://.")
         raw = raw.rstrip("/")
     if field in {"fampay_key", "upi_gateway_key", "binance_key", "binance_secret",
-                 "cwallet_key", "oxapay_key"}:
+                 "oxapay_key"}:
         if raw and (len(raw) < 6 or any(ch.isspace() for ch in raw)):
             raise ValueError("That key looks wrong (too short or contains spaces).")
     if field == "fampay_qr_file_id" and raw and not raw.isdigit():
@@ -313,15 +287,6 @@ def verify_binance(cfg: dict, order_id: str) -> dict:
         str(order_id).strip(),
         api_key=str(cfg.get("binance_key") or "").strip() or None,
         api_secret=str(cfg.get("binance_secret") or "").strip() or None,
-    )
-
-
-def verify_cwallet(cfg: dict, txid: str, *, expected_amount: float | None = None) -> dict:
-    return auto_pay.verify_cwallet_payment(
-        str(txid).strip(),
-        expected_amount=expected_amount,
-        api_key=str(cfg.get("cwallet_key") or "").strip() or None,
-        api_url=str(cfg.get("cwallet_url") or "").strip() or None,
     )
 
 

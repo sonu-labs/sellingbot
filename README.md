@@ -111,15 +111,29 @@ cheapest first, 20 per page with the `• N •` page marker.
 
 | Section | What it does |
 | --- | --- |
-| 💼 **Business** | bot name, support username, sales + admin log channels |
-| 🔑 **API & Stock** | the owner's own Developer API key and endpoint (`TGAS…`, stored masked) |
-| 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · Cwallet · OxaPay · Manual UPI |
+| 💼 **Business** | bot name, support username, sales + admin log channels, public updates channel |
+| 🔑 **API & Stock** | the owner's own Developer API key (`TGAS…`, stored masked) — the endpoint is fixed and never shown |
+| 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · OxaPay · Manual UPI |
 | 🏷 **Pricing** | profit %, minimum deposit, referral %, gift-code creation |
 | ⚙️ **Settings** | maintenance mode, gift codes, test log |
 | 📊 **Statistics** | live users, orders, sales, recharges, pending deposits, codes |
 
 Pricing: `₹ = provider USD × 1.2 × 100 × (1 + profit%/100)`; API prices are already
 marked up, so there the clone only adds `× 100 × (1 + profit%/100)`.
+
+### Public card branding (sales log)
+
+Every public card carries **only this clone's own handles**:
+
+```
+• ✈️ @your_clone_bot || @your_updates_channel
+```
+
+* the bot handle comes from `getMe` — it is never the main store's handle;
+* the updates channel is whatever the owner sets in
+  `/admin → 💼 Business → ✈️ Updates Channel`;
+* when the owner leaves it empty the card prints **his bot/store name** instead of a
+  handle. A private numeric chat id (`-100…`) is never printed.
 
 ### Payments (owner's own accounts)
 
@@ -132,8 +146,10 @@ no outside help:
 * **UPI Gateway** — key + endpoint; the bot creates the order, shows the QR and
   verifies the order id (plus a background re-check).
 * **Binance Pay** — API key + HMAC secret; the buyer sends the order id.
-* **Cwallet** — merchant API key (+ URL); the buyer sends the USDT txid.
-* **OxaPay** — merchant key; the bot creates an all-crypto invoice and re-checks it.
+* **OxaPay** — merchant key only. OxaPay never hands out a wallet address: the bot
+  creates an invoice and sends the buyer the **payment link**; he picks a coin
+  (USDT, BTC, ETH, TRX, LTC …) on that page and the invoice is re-checked
+  automatically.
 * **Manual UPI** — no API: the owner gets an Approve / Reject card for every
   request and credits the wallet by hand.
 

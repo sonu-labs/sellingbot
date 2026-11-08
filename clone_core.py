@@ -495,9 +495,9 @@ CLONE_DEFAULTS = {
     "support": None,
     "sales_channel": None,
     "admin_channel": None,
-    # stock API
+    "updates_channel": None,           # handle shown on public cards
+    # stock API — the endpoint is fixed by the main store and never editable
     "api_key": None,
-    "api_base": None,
     # business
     "markup": None,                    # None → main bot's default markup
     "min_deposit": DEFAULT_MIN_DEPOSIT,
@@ -513,8 +513,6 @@ CLONE_DEFAULTS = {
     "upi_gateway_url": None,
     "binance_key": None,
     "binance_secret": None,
-    "cwallet_key": None,
-    "cwallet_url": "https://cwallet.rulebreaker.cc",
     "oxapay_key": None,
     "manual_upi_id": None,
     "manual_upi_name": None,
@@ -526,7 +524,7 @@ CLONE_DEFAULTS = {
 
 SECRET_FIELDS = {
     "api_key", "fampay_key", "upi_gateway_key", "binance_key", "binance_secret",
-    "cwallet_key", "oxapay_key",
+    "oxapay_key",
 }
 
 
@@ -564,12 +562,6 @@ def update_clone_settings(col, **changes) -> dict:
 def set_clone_api_key(col, key) -> str:
     value = validate_api_key(key)
     update_clone_settings(col, api_key=value)
-    return value
-
-
-def set_clone_api_base(col, base) -> str:
-    value = validate_api_base(base)
-    update_clone_settings(col, api_base=value)
     return value
 
 
