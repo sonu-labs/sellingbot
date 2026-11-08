@@ -108,6 +108,7 @@ import sales_log
 import fampay_settings
 import gateway_settings
 import developer_api
+import clone as clone_system
 
 # ================= MongoDB Setup =================
 # PyMongo is synchronous: every read blocks the whole event loop (and every
@@ -6865,6 +6866,10 @@ def admin_panel_markup() -> InlineKeyboardMarkup:
             premium_button(text="📣 Broadcast", callback_data="admin_open:broadcast"),
             premium_button(text="🔄 Refresh", callback_data="admin_refresh"),
         ],
+        [
+            # Clone bots (testing): each slot runs its own bot on its own token.
+            premium_button(text="🤖 Clone Bots", callback_data="clone_home"),
+        ],
     ])
 
 
@@ -8346,6 +8351,12 @@ register_otp_admin_handlers(
     rate=USD_TO_INR, otp_ctx=otp_ctx, admin_log_id=ADMINLOG,
 )
 
+# Clone bots: the admin-only hub lives in clone.py; `main()` starts the slots.
+clone_system.register_hub_handlers(
+    dp=dp, bot=bot, settings_col=settings_col, db=db,
+    admin_ids=ADMIN_IDS, is_admin=is_admin,
+)
+
 
 async def _start_health_server():
     """Bind 0.0.0.0:$PORT when running as a Render Web Service so port checks succeed."""
@@ -8517,6 +8528,16 @@ async def main():
             ], scope=BotCommandScopeChat(chat_id=admin_id))
         except Exception as exc:
             print(f"Could not set admin commands for {admin_id}: {exc}")
+    # Clone bots: bring every saved slot up (the hub is registered at import).
+    try:
+        started_clones = await clone_system.restore_all(
+            db=db, settings_col=settings_col, admin_ids=ADMIN_IDS
+        )
+        if started_clones:
+            print(f"[clone] started clone slots: {started_clones}", flush=True)
+    except Exception as exc:
+        print(f"[clone] restore failed: {exc!r}", flush=True)
+
     start_auto_sweeper()  # launches the UPI/FamPay background auto-verify loop
     settings_task = asyncio.create_task(settings_refresh_loop(), name="settings-refresher")
     asyncio.create_task(prepare_indexes(), name="index-preparation")
@@ -8533,6 +8554,11 @@ async def main():
     try:
         await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
     finally:
+        # Clone bots run in this process: stop them before the loop closes.
+        try:
+            await clone_system.stop_all()
+        except Exception as exc:
+            print(f"[clone] shutdown failed: {exc!r}", flush=True)
         settings_task.cancel()
         await asyncio.gather(settings_task, return_exceptions=True)
         if otp_task:
