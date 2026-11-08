@@ -107,6 +107,8 @@ class RechargeState(StatesGroup):
     admin_upi_url = State()
     admin_cwallet_key = State()
     admin_cwallet_url = State()
+    admin_binance_key = State()
+    admin_binance_secret = State()
 
 
 GATEWAY_PROMPTS = {
@@ -126,6 +128,14 @@ GATEWAY_PROMPTS = {
         "🌐 <b>USDT Cwallet API URL</b>",
         "Send the Cwallet base URL, starting with http:// or https://.",
     ),
+    "binance_api_key": (
+        "🔑 <b>Binance API Key</b>",
+        "Send the Binance Pay / Spot API key (the <code>X-MBX-APIKEY</code> value).",
+    ),
+    "binance_secret": (
+        "🔐 <b>Binance Secret Key</b>",
+        "Send the HMAC secret that signs the Binance Pay request.",
+    ),
 }
 
 GATEWAY_STATES = {
@@ -133,6 +143,8 @@ GATEWAY_STATES = {
     "upi_api_url": RechargeState.admin_upi_url,
     "cwallet_api_key": RechargeState.admin_cwallet_key,
     "cwallet_api_url": RechargeState.admin_cwallet_url,
+    "binance_api_key": RechargeState.admin_binance_key,
+    "binance_secret": RechargeState.admin_binance_secret,
 }
 
 
@@ -2291,6 +2303,8 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         fampay_masked, _fampay_src, fampay_set = fampay_settings.status(settings_col)
         upi_key_masked, _upi_src, _upi_set = gateway_settings.status("upi_api_key", settings_col)
         cw_key_masked, _cw_src, _cw_set = gateway_settings.status("cwallet_api_key", settings_col)
+        bn_key_masked, _bn_src, bn_key_set = gateway_settings.status("binance_api_key", settings_col)
+        bn_secret_masked, _bn_sec_src, bn_secret_set = gateway_settings.status("binance_secret", settings_col)
         kb.button(
             text=f"💳 INR: {'UPI ✅' if gateway == 'upi' else 'UPI'}",
             callback_data="pset_inr:upi",
@@ -2350,9 +2364,13 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         kb.button(text="🌐 Set UPI API URL", callback_data="pset_upi_url")
         kb.button(text=f"🔑 USDT Cwallet Key: {cw_key_masked}", callback_data="pset_cwallet_key")
         kb.button(text="🌐 Set Cwallet API URL", callback_data="pset_cwallet_url")
+        kb.button(text=f"🔑 Binance API Key: {bn_key_masked}", callback_data="pset_binance_key")
+        kb.button(text=f"🔐 Binance Secret: {bn_secret_masked}", callback_data="pset_binance_secret")
+        if bn_key_set or bn_secret_set:
+            kb.button(text="🗑 Clear Binance Keys", callback_data="pset_binance_clear")
         kb.button(text="⬅️ Admin Panel", callback_data="admin_refresh")
         kb.button(text="❌ Close", callback_data="pset_close")
-        kb.adjust(2, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1, 1, 2, 2)
+        kb.adjust(2, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1, 1, 2, 2, 1, 1, 1)
         return kb
 
     async def show_payment_settings(target, state: FSMContext | None = None, edit=False):
@@ -2366,6 +2384,8 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         upi_url_masked, _src, _ = gateway_settings.status("upi_api_url", settings_col)
         cw_key_masked, cw_key_src, _cw_key_set = gateway_settings.status("cwallet_api_key", settings_col)
         cw_url_masked, _src, _ = gateway_settings.status("cwallet_api_url", settings_col)
+        bn_key_masked, bn_key_src, _bn_key_set = gateway_settings.status("binance_api_key", settings_col)
+        bn_secret_masked, _src, _bn_secret_set = gateway_settings.status("binance_secret", settings_col)
         text = (
             "<h2>💳 Payment Gateway Control Center</h2>"
             "<blockquote>⚡ <b>Automated Gateways</b><br>"
@@ -2387,7 +2407,9 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"• <b>UPI Key:</b> <code>{escape(upi_key_masked)}</code> · <code>{escape(upi_key_src)}</code><br>"
             f"• <b>UPI URL:</b> <code>{escape(upi_url_masked)}</code><br>"
             f"• <b>Cwallet Key:</b> <code>{escape(cw_key_masked)}</code> · <code>{escape(cw_key_src)}</code><br>"
-            f"• <b>Cwallet URL:</b> <code>{escape(cw_url_masked)}</code></blockquote>"
+            f"• <b>Cwallet URL:</b> <code>{escape(cw_url_masked)}</code><br>"
+            f"• <b>Binance Key:</b> <code>{escape(bn_key_masked)}</code> · <code>{escape(bn_key_src)}</code><br>"
+            f"• <b>Binance Secret:</b> <code>{escape(bn_secret_masked)}</code></blockquote>"
             "<p>🎛️ <i>Tap any switch below to toggle gateways or configure deposit details:</i></p>"
         )
         kb = _settings_kb(settings)
@@ -2823,6 +2845,39 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
     @dp.message(StateFilter(RechargeState.admin_cwallet_url))
     async def admin_cwallet_url(message: Message, state: FSMContext):
         await _gateway_save(message, state, "cwallet_api_url")
+
+    @dp.callback_query(F.data == "pset_binance_key")
+    async def pset_binance_key(cq: CallbackQuery, state: FSMContext):
+        await _gateway_prompt(cq, state, "binance_api_key")
+
+    @dp.message(StateFilter(RechargeState.admin_binance_key))
+    async def admin_binance_key(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "binance_api_key")
+
+    @dp.callback_query(F.data == "pset_binance_secret")
+    async def pset_binance_secret(cq: CallbackQuery, state: FSMContext):
+        await _gateway_prompt(cq, state, "binance_secret")
+
+    @dp.message(StateFilter(RechargeState.admin_binance_secret))
+    async def admin_binance_secret(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "binance_secret")
+
+    @dp.callback_query(F.data == "pset_binance_clear")
+    async def pset_binance_clear(cq: CallbackQuery, state: FSMContext):
+        if not is_admin(cq.from_user.id):
+            await cq.answer("Not authorized.", show_alert=True)
+            return
+        try:
+            for field in ("binance_api_key", "binance_secret"):
+                await asyncio.to_thread(
+                    gateway_settings.clear_value, field, settings_col, cq.from_user.id
+                )
+        except Exception as exc:  # pragma: no cover - DB hiccup
+            logger.warning("Binance keys clear failed: %r", exc)
+            await cq.answer("Could not clear the keys, try again.", show_alert=True)
+            return
+        await show_payment_settings(cq.message, state=state, edit=True)
+        await cq.answer("Binance API key + secret cleared")
 
     @dp.callback_query(F.data == "pset_manual_upi_name")
     async def pset_manual_upi_name(cq: CallbackQuery, state: FSMContext):
