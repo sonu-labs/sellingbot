@@ -1247,6 +1247,7 @@ async def more_menu(cq: CallbackQuery):
             InlineKeyboardButton(text=f"💵 {tr(user, 'how_sell')}", url=f"https://t.me/{UPDATES}"),
         ],
         [InlineKeyboardButton(text=f"💳 {tr(user, 'how_recharge')}", url=f"https://t.me/{UPDATES}")],
+        [InlineKeyboardButton(text="🤖 My Own Bot", callback_data="myclone")],
         [InlineKeyboardButton(text=f"⚙️ {tr(user, 'settings')}", callback_data="settings")],
         [InlineKeyboardButton(text=f"⬅️ {tr(user, 'back')}", callback_data="back_main")],
     ])
@@ -8351,10 +8352,14 @@ register_otp_admin_handlers(
     rate=USD_TO_INR, otp_ctx=otp_ctx, admin_log_id=ADMINLOG,
 )
 
-# Clone bots: the admin-only hub lives in clone.py; `main()` starts the slots.
+# Clone bots: the admin hub + the user "My Own Bot" flow live in clone.py;
+# `main()` starts every saved slot and clones announce their own restarts.
 clone_system.register_hub_handlers(
     dp=dp, bot=bot, settings_col=settings_col, db=db,
     admin_ids=ADMIN_IDS, is_admin=is_admin,
+)
+clone_system.register_user_handlers(
+    dp=dp, bot=bot, settings_col=settings_col, db=db, admin_ids=ADMIN_IDS,
 )
 
 

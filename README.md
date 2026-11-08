@@ -68,33 +68,42 @@ Keep production credentials out of source control. Existing integrations read cr
 
 ## Clone bots
 
-Har clone apna **alag bot** hai — apna token, apna data (`clone{n}_users`,
-`clone{n}_orders`, `clone{n}_deposits`, `clone{n}_settings`). Clone main bot ki
-MongoDB ko touch nahi karta: stock kharidne ke liye wo sirf **HTTP** par main
-bot ki Developer API use karta hai (`action=getNumber` etc.) ek **master API
-key** ke saath, jo admin panel se set hoti hai.
+Har clone apna **alag bot** hai — apna token, apna owner, apna data
+(`clone{n}_users`, `clone{n}_orders`, `clone{n}_deposits`, `clone{n}_settings`).
+Clone main bot ki MongoDB ko touch nahi karta: stock sirf **HTTP** par main bot
+ki Developer API se aata hai (`action=getNumber` etc.).
 
-1. Main bot ke `API Docs` → **Create API Key** se ek key banao.
-2. `Admin Panel → 🤖 Clone Bots → 🔑 Master API Key` me wo key paste karo
-   (endpoint default `API_BASE_URL` se aata hai, 🌐 se badal sakte ho).
-3. `🤖 Clone Bots → ➕ Clone N` par BotFather ka token bhejo. Token verify
-   hone par bot turant start hota hai aur **wahi user us clone ka admin**
-   (Owner Panel) ban jata hai.
-4. Clone ke `More → 👨‍💻 Owner Panel` se sales channel, admin channel,
-   support username, UPI/Cwallet ID, markup, min deposit aur maintenance
-   set karo.
-5. Clone user ka menu: **Buy Telegram Account** (seedha country list, koi
-   server picker nahi) · **Recharge** · **Account** · **More** · **Support**.
-   Recharge abhi **manual approval** hai — user amount + reference bhejta hai,
-   owner Approve/Reject karta hai. Har buy ka log sales + admin channel me
-   jata hai; premium emoji filhaal sirf admin/owner side use hote hain.
-6. Pricing: `₹ = provider USD × 1.2 × 100 × (1 + markup/100)`; API price
-   already marked up hai to wahan sirf `× 100 × (1 + markup/100)`.
+**User ka flow (main bot me):** `More → 🤖 My Own Bot` → BotFather token bhejo →
+bot turant start, aur **wahi user us clone ka owner/admin** hai. **1 user sirf 1
+clone** bana sakta hai (doosra token bhejne par saaf error).
 
-Slots env se bhi de sakte ho (`CLONE_SLOTS`, `CLONE_BOT_TOKEN1..3`,
-optional `CLONE_OWNER1..3`) — **panel ki value jeetti hai**. Ek clone crash
-ya token revoke hone par sirf wahi clone band hota hai, main bot chalta
-rehta hai; shutdown par sab clones gracefully stop hote hain.
+**Clone ke andar (`/admin`, sirf owner):** 🔑 API Key (main bot ke `API Docs` se
+banao; yahi stock kharidti hai), 🌐 API endpoint, 📈 **profit %**, sales/admin
+channel, support username, UPI + payee, Cwallet ID, min deposit, maintenance.
+Wahan live stats bhi dikhte hain — users, orders, sales.
+
+**Main bot ka admin panel (`Admin Panel → 🤖 Clone Bots`):** har clone ek card
+me — bot username, owner, 🟢/⚪ status, **total users, orders aur kul sales**,
+plus start / restart / stop / delete. Koi clone crash ho to uski wajah
+(`Last error`) bhi wahan dikhti hai. Agar kisi clone ne apni key nahi lagayi to
+panel ki **fallback key** use hoti hai.
+
+**Restart:** worker restart hone par har clone apne owner ko chhota message
+bhejta hai — `✅ Bot Restarted Successfully` (pehli baar start par nahi).
+
+**Clone user ka menu:** **Buy Telegram Account** (seedha country list, koi
+server picker nahi) · **Recharge** · **Account** · **More** · **Support**.
+Recharge abhi **manual approval** hai — user amount + reference bhejta hai,
+owner Approve/Reject karta hai. Har buy ka log sales + admin channel me jata
+hai; premium emoji filhaal sirf admin/owner side use hote hain.
+
+**Pricing:** `₹ = provider USD × 1.2 × 100 × (1 + profit%/100)`; API price
+already marked up hai to wahan sirf `× 100 × (1 + profit%/100)`.
+
+Slots env se bhi pre-provision kar sakte ho (`CLONE_SLOTS`,
+`CLONE_BOT_TOKEN1..3`, optional `CLONE_OWNER1..3`) — **panel ki value jeetti
+hai**. Ek clone crash ya token revoke hone par sirf wahi clone band hota hai,
+main bot chalta rehta hai; shutdown par sab clones gracefully stop hote hain.
 
 ## Admin
 
