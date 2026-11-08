@@ -108,7 +108,7 @@ class CloneApp:
         self.settings_col = settings_col
         self.owner_id = owner_id
         self.username = ""
-        self.bot_title = title or "TGA Store"
+        self.bot_title = title or "Store"
         self.cols = clone_collections(db, self.slot)
         self.users = self.cols["users"]
         self.orders = self.cols["orders"]
@@ -146,7 +146,7 @@ class CloneApp:
 
     def bot_name(self) -> str:
         cfg = self.settings()
-        return str(cfg.get("bot_name") or self.bot_title or "TGA Store").strip()
+        return str(cfg.get("bot_name") or self.bot_title or "Store").strip()
 
     def stats(self) -> dict:
         return clone_stats(self.db, self.slot)

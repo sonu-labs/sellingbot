@@ -147,7 +147,7 @@ async def start_slot(slot: int, *, db, settings_col, admin_ids=()) -> tuple[bool
         owner_id = int(list(admin_ids)[0])
     try:
         app = CloneApp(slot, token, db=db, settings_col=settings_col,
-                       owner_id=owner_id, title=f"TGA Store {slot}")
+                       owner_id=owner_id, title=f"Store {slot}")
         app.spawn()
     except Exception as exc:
         LAST_ERROR[slot] = f"{type(exc).__name__}: {exc}"[:160]

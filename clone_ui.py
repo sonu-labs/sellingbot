@@ -50,7 +50,7 @@ from rich_messages import (
 )
 from aiogram.types import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup
 
-BRAND = "TGA Store"
+BRAND = "Store"
 
 
 # ===================== labels =====================
