@@ -72,6 +72,9 @@ class _Collection:
             if self._match(doc, flt):
                 if "$set" in upd:
                     doc.update(copy.deepcopy(upd["$set"]))
+                if "$inc" in upd:
+                    for key, delta in upd["$inc"].items():
+                        doc[key] = round(float(doc.get(key) or 0.0) + float(delta), 2)
                 return types.SimpleNamespace(modified_count=1, matched_count=1)
         if upsert:
             base = {k: v for k, v in (flt or {}).items() if not isinstance(v, dict)}
@@ -154,6 +157,7 @@ import bot as bot_module  # noqa: E402
 import auto_pay  # noqa: E402
 import gateway_settings  # noqa: E402
 import developer_api  # noqa: E402
+import clone as clone_system  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 from test_allapps_and_server4 import FakeMessage  # noqa: E402
 
@@ -477,6 +481,152 @@ async def main():
     assert not list(bot_module.api_keys_col.find({"user_id": str(ADMIN_ID)})), "key not revoked"
     assert "Not created" in revoked.message.text, revoked.message.text
     print("API KEY REVOKE OK")
+
+    # 20. Clone Bots hub (admin only): slots, master API key, owner, start/stop.
+    clone_system.invalidate()
+    hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
+    assert "Clone Bots" in hub.message.text, hub.message.text
+    assert "Master API Key" in hub.message.text, hub.message.text
+    for n in (1, 2, 3):
+        assert f"Clone {n}" in [b.text for row in hub.message.reply_markup.inline_keyboard
+                                for b in row], hub.message.reply_markup
+    print("CLONE HUB OK")
+
+    # non-admin cannot open it
+    denied = await invoke_callback("clone_home", user_id=ADMIN_ID + 5)
+    assert denied.toasts and "Admin only" in (denied.toasts[0][0] or ""), denied.toasts
+    print("CLONE HUB GATE OK")
+
+    # master API key is stored masked, never shown in full
+    await invoke_callback("clone_setkey", user_id=ADMIN_ID)
+    saved_key = await invoke_message("TGAS2" + "9998887770", handler_name="on_api_key")
+    assert saved_key.answers, "no API key confirmation"
+    assert clone_system.master_api_key(bot_module.settings_col) == "TGAS2" + "9998887770"
+    hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
+    assert "7770" in hub.message.text and "TGAS2999888" not in hub.message.text, hub.message.text
+    print("CLONE API KEY OK")
+
+    # token validation + slot save + owner
+    slot = await invoke_callback("clone_slot:1", user_id=ADMIN_ID)
+    assert "Clone #1" in slot.message.text, slot.message.text
+    bad = clone_system.validate_token
+    try:
+        bad("not-a-token")
+        raise AssertionError("invalid token accepted")
+    except ValueError:
+        pass
+    token = "123456789:" + "A" * 35
+    saved_slot = clone_system.save_slot(bot_module.settings_col, 1, token=token,
+                                        owner_id=ADMIN_ID, username="clone_demo")
+    assert saved_slot["token"] == token and saved_slot["owner_id"] == ADMIN_ID
+    masked_token = clone_system.mask_token(token)
+    assert masked_token.startswith("123456789:") and "••••" in masked_token, masked_token
+    assert len(masked_token) < len(token) / 2, masked_token
+    print("CLONE SLOT SAVE OK", clone_system.mask_token(token))
+
+    # 21. A clone bot itself: menu layout + direct country list + buy + code.
+    #     The main API is faked, nothing leaves the process.
+    import clone as clone_system_mod
+    app = clone_system_mod.CloneApp(1, token, db=bot_module.db,
+                                    settings_col=bot_module.settings_col,
+                                    owner_id=ADMIN_ID, title="Clone Demo")
+    clone_system_mod.update_clone_settings(
+        app.cols["settings"], upi_id="clone@upi", upi_name="Clone Payee",
+        cwallet_id="5551234", support="clone_support_handle", markup=10,
+    )
+    menu = clone_system_mod.main_menu_markup()
+    labels = [[b.text for b in row] for row in menu.inline_keyboard]
+    assert labels[0] == ["Buy Telegram Account"], labels
+    assert labels[1] == ["Recharge", "Account"], labels
+    assert labels[2] == ["More", "Support"], labels
+    callback_data = [b.callback_data for row in menu.inline_keyboard for b in row]
+    assert "cl_buy" in callback_data, callback_data
+    print("CLONE MENU OK", labels)
+
+    fake_countries = {"countries": {
+        "IN": {"name": "India", "code": "IN", "qty": 12, "price": "0.30"},
+        "PH": {"name": "Philippines", "code": "PH", "qty": 5, "price": "0.10"},
+        "XX": {"name": "Empty", "code": "XX", "qty": 0, "price": "0.05"},
+    }}
+    rows = clone_system_mod.country_rows(fake_countries["countries"], 10)
+    assert [r["code"] for r in rows] == ["PH", "IN"], rows      # cheapest first, no stock dropped
+    assert rows[0]["price"] == round(0.10 * 1.2 * 100 * 1.1, 2), rows[0]
+    print("CLONE PRICE/STOCK OK", [(r["code"], r["price"]) for r in rows])
+
+    sent_clone = []
+
+    async def _clone_send(chat_id, text, **kwargs):
+        sent_clone.append((chat_id, text))
+        return types.SimpleNamespace(message_id=1)
+
+    app.bot.send_message = _clone_send
+    clone_system_mod.api_countries = lambda base, key, markup=0: rows
+    clone_system_mod.api_buy = lambda base, key, code: {
+        "Number": "919812345678", "price": "0.30", "order_id": "api-1",
+    }
+    clone_system_mod.api_code = lambda base, key, number: {"code": "777888", "pass": "pw1"}
+
+    clone_calls = []
+
+    async def clone_invoke(data, user_id=ADMIN_ID, message=None):
+        call = _Call(data, user_id, message or FakeMessage(chat_id=user_id, user_id=user_id))
+        state = _state(user_id=user_id)
+        for handler in app.dp.callback_query.handlers:
+            matched = True
+            for flt in handler.filters:
+                try:
+                    if not await flt.call(call):
+                        matched = False
+                        break
+                except Exception:
+                    matched = False
+                    break
+            if matched:
+                kwargs = {"state": state} if "state" in handler.params else {}
+                await handler.call(call, **kwargs)
+                return call
+        raise AssertionError(f"clone: no handler for {data!r}")
+
+    clone_calls.append(app)
+    # Recharge first so the buyer has balance, then buy.
+    balance = await clone_invoke("cl_account")
+    assert "My Account" in balance.message.text, balance.message.text
+    print("CLONE ACCOUNT OK")
+
+    app.cols["users"].update_one({"_id": ADMIN_ID}, {"$set": {"username": "buyer",
+                                                              "balance": 500.0}})
+    bought = await clone_invoke("cl_c:IN")
+    assert "Order Confirmation" in bought.message.text, bought.message.text
+    paid = await clone_invoke("cl_go:IN")
+    assert "Number Purchased" in paid.message.text, paid.message.text
+    assert "+919812345678" in paid.message.text, paid.message.text
+    order_doc = app.cols["orders"].find_one({"number": "919812345678"})
+    assert order_doc and order_doc["price"] == round(0.30 * 100 * 1.1, 2), order_doc
+    fresh_user = app.cols["users"].find_one({"_id": ADMIN_ID})
+    assert round(fresh_user["balance"], 2) == round(500.0 - order_doc["price"], 2), fresh_user
+    assert any("New Purchase" in text for _c, text in sent_clone), sent_clone
+    print("CLONE BUY OK", order_doc["price"], fresh_user["balance"])
+
+    sent_clone.clear()
+    code_view = await clone_invoke("cl_code:" + str(order_doc["_id"]))
+    assert "777888" in code_view.message.text, code_view.message.text
+    assert sent_clone, "clone code log not sent"
+    clone_system_mod.update_clone_settings(app.cols["settings"], sales_channel="-100777",
+                                           admin_channel="-100888")
+    sent_clone.clear()
+    order2 = dict(order_doc)
+    order2["_id"] = "clone-order-2"
+    order2["public_logged"] = False
+    app.cols["orders"].insert_one(order2)
+    code_view = await clone_invoke("cl_code:clone-order-2")
+    channels = [chat for chat, _t in sent_clone]
+    assert "-100777" in channels and "-100888" in channels, channels
+    print("CLONE CODE LOG OK", channels)
+
+    # Each clone keeps its own data: slot 2 must not see slot 1's users.
+    other = clone_system_mod.clone_collections(bot_module.db, 2)
+    assert other["users"].find_one({"_id": ADMIN_ID}) is None, "clone data leaked between slots"
+    print("CLONE DATA ISOLATION OK")
 
     # 13. Server 2: an OTP must always produce a sales-channel + admin log.
     #     (This used to die on an undefined `inr_price`, so nothing was sent.)
