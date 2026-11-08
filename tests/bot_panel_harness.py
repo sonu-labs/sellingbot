@@ -486,7 +486,8 @@ async def main():
     clone_system.invalidate()
     hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
     assert "Clone Bots" in hub.message.text, hub.message.text
-    assert "Master API Key" in hub.message.text, hub.message.text
+    assert "Fallback API Key" in hub.message.text, hub.message.text
+    assert "Total users" in hub.message.text and "Total sales" in hub.message.text
     for n in (1, 2, 3):
         assert f"Clone {n}" in [b.text for row in hub.message.reply_markup.inline_keyboard
                                 for b in row], hub.message.reply_markup
@@ -505,6 +506,27 @@ async def main():
     hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
     assert "7770" in hub.message.text and "TGAS2999888" not in hub.message.text, hub.message.text
     print("CLONE API KEY OK")
+
+    # user side: one clone per user (no network — probe is faked)
+    user_id = ADMIN_ID + 77
+    owner = clone_system.assign_slot(bot_module.settings_col, 2,
+                                     token="987654321:" + "B" * 35,
+                                     owner_id=user_id, username="user_own_bot")
+    assert owner["owner_id"] == user_id
+    try:
+        clone_system.create_clone(bot_module.settings_col, user_id,
+                                  "111222333:" + "C" * 35)
+        raise AssertionError("second clone allowed for the same user")
+    except ValueError as exc:
+        assert "1 user" in str(exc), exc
+    card = await invoke_callback("myclone", user_id=user_id)
+    assert "My Bot" in card.message.text, card.message.text
+    assert "@user_own_bot" in card.message.text, card.message.text
+    assert any("Open My Bot" == b.text for row in card.message.reply_markup.inline_keyboard
+               for b in row), card.message.reply_markup
+    stats_hub = await invoke_callback("clone_home", user_id=ADMIN_ID)
+    assert "@user_own_bot" in stats_hub.message.text, stats_hub.message.text
+    print("CLONE USER ONE-PER-USER OK")
 
     # token validation + slot save + owner
     slot = await invoke_callback("clone_slot:1", user_id=ADMIN_ID)
