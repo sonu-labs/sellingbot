@@ -158,6 +158,7 @@ import auto_pay  # noqa: E402
 import gateway_settings  # noqa: E402
 import developer_api  # noqa: E402
 import clone as clone_system  # noqa: E402
+import clone_s1 as clone_s1_mod  # noqa: E402
 from datetime import datetime, timezone  # noqa: E402
 from test_allapps_and_server4 import FakeMessage  # noqa: E402
 
@@ -656,6 +657,15 @@ async def main():
 
     app.cols["users"].update_one({"_id": ADMIN_ID}, {"$set": {"username": "buyer",
                                                               "balance": 500.0}})
+    servers = await clone_invoke("cl_buy")
+    server_labels = [b.text for row in servers.message.reply_markup.inline_keyboard
+                     for b in row]
+    assert "Server 1 (Main Server)" in server_labels, server_labels
+    assert "Server 2 (Good Quality)" in server_labels, server_labels
+    print("CLONE SERVERS OK", server_labels[:2])
+
+    bought = await clone_invoke("cl_srv:2")
+    assert "Server 2 (Good Quality)" in bought.message.text, bought.message.text
     bought = await clone_invoke("cl_c:IN")
     assert "Order Confirmation" in bought.message.text, bought.message.text
     paid = await clone_invoke("cl_go:IN")
@@ -667,6 +677,64 @@ async def main():
     assert round(fresh_user["balance"], 2) == round(500.0 - order_doc["price"], 2), fresh_user
     assert any("New Purchase" in text for _c, text in sent_clone), sent_clone
     print("CLONE BUY OK", order_doc["price"], fresh_user["balance"])
+
+    # ---- Server 1: the store's own accounts, the clone's own profit ----
+    store_db = bot_module.db
+    store_db["countries"].insert_one({"_id": "S1India", "name": "S1 India",
+                                      "price": 100.0, "stock": 2})
+    store_db["numbers"].insert_one({"_id": "s1-1", "number": "919700000001",
+                                    "country": "S1 India", "used": False,
+                                    "string_session": "fake-session", "password": None})
+    s1_menu = await clone_invoke("cl_srv:1")
+    assert "Server 1 (Main Server)" in s1_menu.message.text, s1_menu.message.text
+    s1_labels = [b.text for row in s1_menu.message.reply_markup.inline_keyboard for b in row]
+    assert any("S1 India" in text for text in s1_labels), s1_labels
+    s1_rows = clone_s1_mod.stock_rows(store_db, app.markup())
+    assert s1_rows and s1_rows[0]["price"] == round(100.0 * 1.1, 2), s1_rows
+    confirm = await clone_invoke("cl_s1c:S1 India")
+    assert "Server 1 (Main Server)" in confirm.message.text, confirm.message.text
+    before = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    # The real code reader needs Telethon; the fake session is patched out.
+    real_fetch = clone_s1_mod.fetch_code
+
+    async def _fake_fetch(db, number, limit=10):
+        return {"code": "445566", "password": "None", "error": ""}
+
+    clone_s1_mod.fetch_code = _fake_fetch
+    try:
+        s1_buy = await clone_invoke("cl_s1go:S1 India")
+        assert "Number Purchased" in s1_buy.message.text, s1_buy.message.text
+        assert "919700000001" in s1_buy.message.text, s1_buy.message.text
+        after = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+        assert round(before - after, 2) == 110.0, (before, after)
+        s1_order = app.cols["orders"].find_one({"number": "919700000001"})
+        assert s1_order["server"] == "s1", s1_order
+        assert store_db["numbers"].find_one({"_id": "s1-1"})["used"] is True
+        assert store_db["countries"].find_one({"_id": "S1India"})["stock"] == 1
+        s1_code = await clone_invoke("cl_code:" + str(s1_order["_id"]))
+        assert "445566" in s1_code.message.text, s1_code.message.text
+        assert any("(1)" in text or "Server" in text for _c, text in sent_clone), sent_clone
+    finally:
+        clone_s1_mod.fetch_code = real_fetch
+    print("CLONE SERVER 1 BUY OK", before, after)
+
+    # Main bot switches Server 1 off → the clone switches off in the same second.
+    bot_module.settings_col.update_one({"_id": "server_config"},
+                                       {"$set": {"s1": "maintenance"}}, upsert=True)
+    off = await clone_invoke("cl_buy")
+    off_labels = [b.text for row in off.message.reply_markup.inline_keyboard for b in row]
+    assert "Server 1 (Main Server) — OFF" in off_labels, off_labels
+    blocked = await clone_invoke("cl_srv:1")
+    assert blocked.toasts and "maintenance" in (blocked.toasts[0][0] or "").lower(), blocked.toasts
+    off_buy = await clone_invoke("cl_s1go:S1 India")
+    assert off_buy.toasts, off_buy.toasts
+    assert "maintenance" in (off_buy.toasts[0][0] or "").lower(), off_buy.toasts
+    bot_module.settings_col.update_one({"_id": "server_config"},
+                                       {"$set": {"s1": "active"}}, upsert=True)
+    on = await clone_invoke("cl_buy")
+    on_labels = [b.text for row in on.message.reply_markup.inline_keyboard for b in row]
+    assert "Server 1 (Main Server)" in on_labels, on_labels
+    print("CLONE SERVER 1 FOLLOWS MAIN SWITCH OK")
 
     sent_clone.clear()
     code_view = await clone_invoke("cl_code:" + str(order_doc["_id"]))
@@ -813,6 +881,34 @@ async def main():
     assert "API Endpoint" not in (stale.message.text or ""), stale.message.text
     print("CLONE UPDATES CHANNEL OK", footer.split("||")[1][:40])
 
+    # 24c. Owner panel → Users → Cut Balance (wallet charge, never negative).
+    users_screen = await clone_invoke("cl_adm:users")
+    assert "Users" in users_screen.message.text, users_screen.message.text
+    cut_labels = [b.text for row in users_screen.message.reply_markup.inline_keyboard
+                  for b in row]
+    assert "Cut Balance" in cut_labels, cut_labels
+    prompt = await clone_invoke("cl_cutbal")
+    assert "Cut Balance" in prompt.message.text, prompt.message.text
+    await clone_send_text(str(ADMIN_ID))
+    amount_prompt = app.cols["users"].find_one({"_id": ADMIN_ID})
+    assert amount_prompt, "user missing"
+    before = float(amount_prompt["balance"])
+    sent_clone.clear()
+    await clone_send_text("100")
+    after = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    assert round(before - after, 2) == 100.0, (before, after)
+    cut_log = [text for _c, text in sent_clone if "Balance Cut" in text]
+    assert cut_log, sent_clone
+    print("CLONE CUT BALANCE OK", before, after)
+
+    # A cut bigger than the wallet stops at zero and never goes negative.
+    await clone_invoke("cl_cutbal")
+    await clone_send_text(str(ADMIN_ID))
+    await clone_send_text("99999")
+    zero_balance = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
+    assert zero_balance == 0.0, zero_balance
+    print("CLONE CUT BALANCE FLOOR OK", zero_balance)
+
 
     # Each clone keeps its own data: another owner must not see slot 1's users.
     other = clone_system_mod.clone_collections(bot_module.db, 2, 88)
@@ -834,7 +930,7 @@ async def main():
     bot_module.settings_col.find_one({"_id": "clone_bots"})   # make sure config exists
     assert not app.has_api_key(), app.api_key()
     sent_clone.clear()
-    busy = await clone_invoke("cl_buy")
+    busy = await clone_invoke("cl_srv:2")
     busy_text = busy.message.text or ""
     assert "Service Busy" in busy_text, busy_text
     assert "contact the admin" in busy_text, busy_text

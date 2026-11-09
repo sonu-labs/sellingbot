@@ -105,8 +105,29 @@ More → 💸 Balance | 🔁 Transfer Balance
        ⚙️ Settings   (language · currency)
 ```
 
-`Buy Telegram Account` goes **straight to the country list** (no server picker),
-cheapest first, 20 per page with the `• N •` page marker.
+`✈️ Buy Telegram Account` opens the **server picker**, exactly like the main bot:
+
+```
+✈️ Server 1 (Main Server)      ← the accounts the store owner added with /add
+✈️ Server 2 (Good Quality)     ← live numbers from the stock API
+```
+
+Both lists are cheapest first, 20 per page with the `• N •` page marker.
+
+### Server 1 vs Server 2
+
+| | Server 1 (Main Server) | Server 2 (Good Quality) |
+| --- | --- | --- |
+| Stock | the store's own `countries` + `numbers` collections | the public stock API |
+| Price | store price **+ the clone owner's profit %** | API price + profit % |
+| Delivery | one unused number is claimed atomically (never sold twice) | `getNumber` via the API |
+| Login code | read from the account's own session (`777000`) | `getCode` via the API |
+| On/off | **follows the main bot live** — the moment the store sets Server 1 to maintenance, every clone shows it OFF, and it comes back the second it is turned ON | always on |
+
+Server 1 never copies anything: a number added in the main bot with `/add` shows up
+in every clone instantly, and a clone can never hand out an account the main bot
+already sold. When the last number for a country is taken, its stock counter hits
+zero and the country disappears from the list.
 
 ### Owner panel (`/admin`, sections like the main bot)
 
@@ -117,7 +138,12 @@ cheapest first, 20 per page with the `• N •` page marker.
 | 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · OxaPay · Manual UPI |
 | 🏷 **Pricing** | profit %, minimum deposit, referral %, gift-code creation |
 | ⚙️ **Settings** | maintenance mode, gift codes, test log |
+| 👥 **Users** | wallet control — **✂️ Cut Balance** (two steps: user ID → amount) |
 | 📊 **Statistics** | live users, orders, sales, recharges, pending deposits, codes |
+
+`✂️ Cut Balance` charges a user's wallet without ever going below zero: the user is
+notified, the new balance is written to the owner's admin log, and the owner sees
+the exact cut and the remaining balance.
 
 Pricing: `₹ = provider USD × 1.2 × 100 × (1 + profit%/100)`; API prices are already
 marked up, so there the clone only adds `× 100 × (1 + profit%/100)`.
@@ -199,9 +225,9 @@ The store key and the store endpoint are not visible inside a clone at all.
 ### Modules & env
 
 `clone_core.py` (slots, wallet, pricing, API client) · `clone_pay.py` (gateways +
-guides) · `clone_ui.py` (screens) · `clone_app.py` (`CloneApp`) ·
-`clone_flows.py` (recharge + owner panel) · `clone.py` (admin hub, “My Own Bot”,
-lifecycle).
+guides) · `clone_s1.py` (Server 1 — store stock, atomic claim, session codes) ·
+`clone_ui.py` (screens) · `clone_app.py` (`CloneApp`) · `clone_flows.py` (recharge
++ owner panel) · `clone.py` (admin hub, “My Own Bot”, lifecycle).
 
 Slots can be pre-provisioned from env (`CLONE_SLOTS`, `CLONE_BOT_TOKEN1..3`,
 optional `CLONE_OWNER1..3`) — **panel values win**.

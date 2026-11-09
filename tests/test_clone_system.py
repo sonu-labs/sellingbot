@@ -38,6 +38,7 @@ import clone_app  # noqa: E402
 import clone_core  # noqa: E402
 import clone_flows  # noqa: E402
 import clone_pay  # noqa: E402
+import clone_s1  # noqa: E402
 import clone_ui  # noqa: E402
 import developer_api  # noqa: E402
 
@@ -131,6 +132,10 @@ def _reset_env():
                 "CLONE_OWNER1"):
         os.environ.pop(key, None)
     clone.invalidate()
+
+
+def clone_collections_owner(db, owner_id: int) -> dict:
+    return clone.clone_collections(db, 1, owner_id)
 
 
 def clone_collections_legacy(db, n: int) -> dict:
@@ -281,6 +286,104 @@ class OneClonePerUserTests(unittest.TestCase):
 
 
 # ==========================================================================
+#  server 1 (store accounts) + server 2 (stock API)
+# ==========================================================================
+class ServerOneTests(unittest.TestCase):
+    def setUp(self):
+        _reset_env()
+        self.col = _Settings()
+        self.db = _Db()
+
+    def tearDown(self):
+        _reset_env()
+
+    def _stock(self):
+        self.db["countries"].insert_one({"_id": "India", "name": "India", "price": 100.0,
+                                         "stock": 2})
+        self.db["countries"].insert_one({"_id": "Phil", "name": "Philippines",
+                                         "price": 60.0, "stock": 1})
+        self.db["countries"].insert_one({"_id": "Gone", "name": "Empty", "price": 90.0,
+                                         "stock": 0})
+        for n in ("919812345678", "919811111111"):
+            self.db["numbers"].insert_one({"_id": n, "number": n, "country": "India",
+                                           "used": False, "string_session": "sess",
+                                           "password": None})
+
+    def test_rows_apply_the_owner_profit_and_drop_empty_stock(self):
+        self._stock()
+        rows = clone_s1.stock_rows(self.db, 20)
+        self.assertEqual([r["name"] for r in rows], ["Philippines", "India"])
+        self.assertEqual(rows[0]["price"], 72.0)          # 60 + 20 %
+        self.assertEqual(rows[1]["price"], 120.0)         # 100 + 20 %
+        self.assertEqual(clone_s1.stock_rows(self.db, 0)[0]["price"], 60.0)
+
+    def test_a_number_is_sold_only_once(self):
+        self._stock()
+        first = clone_s1.claim_number(self.db, "India")
+        second = clone_s1.claim_number(self.db, "India")
+        third = clone_s1.claim_number(self.db, "India")
+        self.assertIsNotNone(first)
+        self.assertIsNotNone(second)
+        self.assertNotEqual(first["number"], second["number"])
+        self.assertIsNone(third)
+        self.assertEqual(self.db["countries"].find_one({"_id": "India"})["stock"], 0)
+
+    def test_a_rolled_back_number_goes_back_on_the_shelf(self):
+        self._stock()
+        doc = clone_s1.claim_number(self.db, "India")
+        clone_s1.release_number(self.db, "India", doc)
+        self.assertEqual(self.db["countries"].find_one({"_id": "India"})["stock"], 2)
+        self.assertFalse(self.db["numbers"].find_one({"_id": doc["_id"]})["used"])
+
+    def test_server_1_follows_the_main_bot_switch(self):
+        self.assertTrue(clone_s1.server1_active(self.col))
+        self.col.update_one({"_id": "server_config"}, {"$set": {"s1": "maintenance"}},
+                            upsert=True)
+        self.assertFalse(clone_s1.server1_active(self.col))
+        self.assertEqual(clone_s1.server1_state(self.col), "maintenance")
+        self.col.update_one({"_id": "server_config"}, {"$set": {"s1": "active"}})
+        self.assertTrue(clone_s1.server1_active(self.col))
+
+    def test_stock_rows_never_raise_on_a_broken_document(self):
+        self.db["countries"].insert_one({"_id": "X", "name": "Broken", "price": "abc",
+                                         "stock": "3"})
+        self.assertEqual(clone_s1.stock_rows(self.db, 10), [])
+
+
+class CutBalanceTests(unittest.TestCase):
+    def setUp(self):
+        self.col = _Settings()
+        self.col.insert_one({"_id": 42, "balance": 300.0, "username": "buyer"})
+
+    def test_cut_takes_the_amount_and_returns_the_rest(self):
+        cut, left = clone_core.cut_balance(self.col, 42, 120.5)
+        self.assertEqual((cut, left), (120.5, 179.5))
+        self.assertEqual(self.col.find_one({"_id": 42})["balance"], 179.5)
+
+    def test_cut_never_goes_below_zero(self):
+        cut, left = clone_core.cut_balance(self.col, 42, 5000)
+        self.assertEqual((cut, left), (300.0, 0.0))
+
+    def test_cut_rejects_bad_input(self):
+        for amount in (0, -5, "abc"):
+            with self.assertRaises(ValueError):
+                clone_core.cut_balance(self.col, 42, amount)
+        with self.assertRaises(ValueError):
+            clone_core.cut_balance(self.col, 999, 10.0)
+        with self.assertRaises(ValueError):
+            clone_core.cut_balance(self.col, "abc", 10.0)
+
+    def test_stats_expose_the_money_held_in_wallets(self):
+        db = _Db()
+        cols = clone_collections_owner(db, 7)
+        cols["users"].insert_one({"_id": 1, "balance": 100.0})
+        cols["users"].insert_one({"_id": 2, "balance": 50.5})
+        stats = clone.clone_stats(db, 1, 7)
+        self.assertEqual(stats["users"], 2)
+        self.assertEqual(stats["balances"], 150.5)
+
+
+# ==========================================================================
 #  stop / disconnect / data follows the owner
 # ==========================================================================
 class StopAndDisconnectTests(unittest.TestCase):
@@ -406,13 +509,30 @@ class MenuTests(unittest.TestCase):
                         re.search(r"[\U0001F300-\U0001FAFF]", button.text or ""),
                         button.text)
 
-    def test_buy_goes_straight_to_countries(self):
+    def test_buy_opens_the_two_servers(self):
+        """Server 1 = store accounts (clone profit), Server 2 = the stock API."""
         src = source("clone_app.py")
         buy = src[src.index('F.data == "cl_buy"'):]
         buy = buy[:buy.index('F.data.startswith("cl_cp:")')]
-        self.assertIn("render_countries(", buy)
-        self.assertNotIn("Choose Server", src)
-        self.assertNotIn("cl_server", src)
+        self.assertIn("render_servers(", buy)
+        for callback in ('F.data == "cl_srv:1"', 'F.data == "cl_srv:2"',
+                         'F.data.startswith("cl_s1c:")',
+                         'F.data.startswith("cl_s1go:")'):
+            self.assertIn(callback, src, callback)
+        labels = [b.text for row in clone_ui.servers_markup(True).inline_keyboard
+                  for b in row]
+        self.assertIn("Server 1 (Main Server)", labels)
+        self.assertIn("Server 2 (Good Quality)", labels)
+        off = [b.text for row in clone_ui.servers_markup(False).inline_keyboard
+               for b in row]
+        self.assertTrue(any("Server 1 (Main Server) — OFF" == text for text in off), off)
+
+    def test_server_titles_keep_the_store_wording(self):
+        self.assertEqual(clone_ui.SERVER_TITLES[1], "Server 1 (Main Server)")
+        self.assertEqual(clone_ui.SERVER_TITLES[2], "Server 2 (Good Quality)")
+        text = clone_ui.servers_text(True, {"balance": 10})
+        self.assertIn("Server 1 (Main Server)", text)
+        self.assertIn("Server 2 (Good Quality)", text)
 
     def test_country_keyboard_paginates_with_the_page_marker(self):
         rows = [{"code": f"C{i:02d}", "name": f"Country {i}", "qty": 1, "price": 10.0 + i}

@@ -34,6 +34,7 @@ from aiogram.types import (
 
 import i18n
 import sales_log
+import clone_s1 as s1_stock
 from clone_core import (
     DEFAULT_REFERRAL_PERCENT,
     LAST_ERROR,
@@ -68,6 +69,8 @@ UPI_SWEEP_INTERVAL = 45
 
 class CloneStates(StatesGroup):
     setting_value = State()
+    cut_user = State()
+    cut_amount = State()
     pay_amount = State()
     pay_reference = State()
     manual_payment = State()
@@ -151,6 +154,14 @@ class CloneApp:
     def endpoint(self) -> str:
         """Fixed store endpoint — a clone can never point anywhere else."""
         return api_base(self.settings_col)
+
+    # ---------- server switches / stock ----------
+    def server1_active(self) -> bool:
+        """Live switch from the main bot — never cached, never overridden."""
+        return s1_stock.server1_active(self.settings_col)
+
+    def server1_rows(self) -> list[dict]:
+        return s1_stock.stock_rows(self.db, self.markup())
 
     def bot_name(self) -> str:
         cfg = self.settings()
@@ -607,6 +618,57 @@ class CloneApp:
                 return await cq.answer("🛠 The shop is in maintenance. Please try later.",
                                        show_alert=True)
             await cq.answer()
+            await self.render_servers(cq.message, cq.from_user)
+
+        # ---------- server 1 (store accounts) ----------
+        @dp.callback_query(F.data == "cl_srv_off:1")
+        async def cb_s1_off(cq: CallbackQuery):
+            await cq.answer("⚠️ Server 1 is under maintenance or temporarily disabled "
+                            "by the admin.", show_alert=True)
+
+        @dp.callback_query(F.data == "cl_srv:1")
+        async def cb_s1(cq: CallbackQuery):
+            if not self.server1_active():
+                return await cq.answer("⚠️ Server 1 is under maintenance right now.",
+                                       show_alert=True)
+            await cq.answer()
+            await self.render_server1(cq.message, cq.from_user, 0)
+
+        @dp.callback_query(F.data.startswith("cl_s1p:"))
+        async def cb_s1_page(cq: CallbackQuery):
+            try:
+                page = int(cq.data.split(":", 1)[1])
+            except (IndexError, ValueError):
+                page = 0
+            await cq.answer()
+            await self.render_server1(cq.message, cq.from_user, page)
+
+        @dp.callback_query(F.data.startswith("cl_s1c:"))
+        async def cb_s1_country(cq: CallbackQuery):
+            country = cq.data.split(":", 1)[1]
+            if not self.server1_active():
+                return await cq.answer("⚠️ Server 1 is under maintenance right now.",
+                                       show_alert=True)
+            rows = await asyncio.to_thread(self.server1_rows)
+            row = next((r for r in rows if r["name"].lower() == country.lower()), None)
+            if not row:
+                return await cq.answer("This country is not available right now.",
+                                       show_alert=True)
+            account = self.user_doc(cq.from_user)
+            enough = float(account.get("balance") or 0) >= row["price"]
+            await self.show(cq.message, ui.confirm_text(row, account, server=1),
+                            ui.confirm_markup(row["name"], row["price"], enough,
+                                              account, server=1))
+            await cq.answer()
+
+        @dp.callback_query(F.data.startswith("cl_s1go:"))
+        async def cb_s1_go(cq: CallbackQuery):
+            await self.buy_server1(cq, cq.data.split(":", 1)[1])
+
+        # ---------- server 2 (stock API) ----------
+        @dp.callback_query(F.data == "cl_srv:2")
+        async def cb_s2(cq: CallbackQuery):
+            await cq.answer()
             await self.render_countries(cq.message, cq.from_user, 0)
 
         @dp.callback_query(F.data.startswith("cl_cp:"))
@@ -631,8 +693,9 @@ class CloneApp:
                                        show_alert=True)
             account = self.user_doc(cq.from_user)
             enough = float(account.get("balance") or 0) >= row["price"]
-            await self.show(cq.message, ui.confirm_text(row, account),
-                            ui.confirm_markup(code, row["price"], enough, account))
+            await self.show(cq.message, ui.confirm_text(row, account, server=2),
+                            ui.confirm_markup(code, row["price"], enough, account,
+                                              server=2))
             await cq.answer()
 
         @dp.callback_query(F.data.startswith("cl_go:"))
@@ -743,18 +806,29 @@ class CloneApp:
             if not order or str(order.get("user_id")) != str(cq.from_user.id):
                 return await cq.answer("Order not found.", show_alert=True)
             await cq.answer("🔄 Checking for the code…")
-            try:
-                payload = await asyncio.to_thread(
-                    api_code, self.endpoint(), self.api_key(),
-                    f"+{str(order['number']).lstrip('+')}",
-                )
-            except ApiError:
-                return await cq.answer(
-                    "⏳ The code has not arrived yet. Please try again in a moment.",
-                    show_alert=True,
-                )
-            code = str(payload.get("code") or "").strip()
-            password = str(payload.get("pass") or payload.get("password") or "None").strip()
+            if str(order.get("server") or "") == "s1":
+                # Server 1: the code is read from the account's own session
+                result = await s1_stock.fetch_code(self.db, str(order["number"]))
+                code = str(result.get("code") or "").strip()
+                password = str(result.get("password") or "None").strip()
+                if not code:
+                    return await cq.answer(
+                        "⏳ The code has not arrived yet. Please try again in a moment.",
+                        show_alert=True,
+                    )
+            else:
+                try:
+                    payload = await asyncio.to_thread(
+                        api_code, self.endpoint(), self.api_key(),
+                        f"+{str(order['number']).lstrip('+')}",
+                    )
+                except ApiError:
+                    return await cq.answer(
+                        "⏳ The code has not arrived yet. Please try again in a moment.",
+                        show_alert=True,
+                    )
+                code = str(payload.get("code") or "").strip()
+                password = str(payload.get("pass") or payload.get("password") or "None").strip()
             if not code:
                 return await cq.answer("⏳ The code has not arrived yet.", show_alert=True)
             self.orders.update_one({"_id": order_id},
@@ -782,13 +856,15 @@ class CloneApp:
                 await self.log_sales(self.public_card(
                     country=order.get("country"), application="Telegram",
                     number=order.get("number"), code=code, password=password,
-                    server="s2", price=money(order.get("price")),
+                    server=str(order.get("server") or "s2"),
+                    price=money(order.get("price")),
                 ))
                 self.orders.update_one({"_id": order_id},
                                        {"$set": {"public_logged": True}})
             await self.notify_owner(sales_log.admin_card(
                 country=order.get("country"), application="Telegram",
-                number=order.get("number"), code=code, password=password, server="s2",
+                number=order.get("number"), code=code, password=password,
+                server=str(order.get("server") or "s2"),
                 price=money(order.get("price")),
                 buyer=f"@{ui._esc(str(order.get('username') or 'N/A'))}",
                 user_id=order.get("user_id"),
@@ -837,6 +913,117 @@ class CloneApp:
         await self.show(target, ui.buy_text(rows, page, account),
                         ui.countries_markup(rows, page, account))
 
+
+    # ===================== servers =====================
+    async def render_servers(self, target, from_user) -> None:
+        """Server picker — Server 1 follows the main bot's switch live."""
+        account = self.user_doc(from_user)
+        active = self.server1_active()
+        await self.show(target, ui.servers_text(active, account), ui.servers_markup(active))
+
+    async def render_server1(self, target, from_user, page: int) -> None:
+        account = self.user_doc(from_user)
+        if not self.server1_active():
+            return await self.show(target, ui.server_off_text(1), ui.servers_markup(False))
+        rows = await asyncio.to_thread(self.server1_rows)
+        if not rows:
+            return await self.show(
+                target,
+                "<h2>📭 Out of Stock</h2>"
+                "<blockquote>No country is stocked on Server 1 right now.</blockquote>",
+                InlineKeyboardMarkup(inline_keyboard=[
+                    [ui.premium_button(text="🔄 Refresh", callback_data="cl_srv:1")],
+                    [ui.premium_button(text="⬅️ Servers", callback_data="cl_buy")],
+                ]),
+            )
+        pages = max(1, (len(rows) + ui.COUNTRY_PAGE - 1) // ui.COUNTRY_PAGE)
+        page = max(0, min(page, pages - 1))
+        await self.show(target, ui.buy_text(rows, page, account, server=1),
+                        ui.countries_markup(rows, page, account, server=1))
+
+    async def buy_server1(self, cq: CallbackQuery, country: str) -> None:
+        """Charge the clone wallet and hand over one store account."""
+        user_id = cq.from_user.id
+        if self.settings().get("maintenance"):
+            return await cq.answer("🛠 The shop is in maintenance.", show_alert=True)
+        if not self.server1_active():
+            return await cq.answer("⚠️ Server 1 is under maintenance right now.",
+                                   show_alert=True)
+        rows = await asyncio.to_thread(self.server1_rows)
+        row = next((r for r in rows if r["name"].lower() == str(country).lower()), None)
+        if not row:
+            return await cq.answer("This country is sold out right now.", show_alert=True)
+        price = float(row["price"])
+        debit = self.users.update_one(
+            {"_id": user_id, "balance": {"$gte": price}},
+            {"$inc": {"balance": -price}},
+        )
+        if not getattr(debit, "modified_count", 0):
+            return await cq.answer("❌ Balance too low — please recharge first.",
+                                   show_alert=True)
+        await cq.answer("⏳ Reserving your account…")
+        number_doc = await asyncio.to_thread(s1_stock.claim_number, self.db, row["name"])
+        if not number_doc:
+            self.users.update_one({"_id": user_id}, {"$inc": {"balance": price}})
+            await self.notify_owner(
+                "<h2>⚠️ Server 1 Sale Failed</h2>"
+                "<blockquote>"
+                f"👤 <code>{user_id}</code><br>"
+                f"🌍 {ui._esc(row['name'])}<br>"
+                "💬 No unused number left — add more with <code>/add</code>."
+                "</blockquote><p>The balance was refunded automatically.</p>"
+            )
+            return await cq.answer("⚠️ Just sold out — your balance was refunded.",
+                                   show_alert=True)
+        number = str(number_doc.get("number") or "").strip()
+        fresh = self.users.find_one({"_id": user_id}) or {}
+        order = {
+            "_id": f"{self.slot}-{int(time.time() * 1000)}",
+            "user_id": user_id,
+            "username": cq.from_user.username or "",
+            "country": row["name"],
+            "country_code": row["name"],
+            "number": number,
+            "price": price,
+            "status": "purchased",
+            "server": "s1",
+            "created_at": ui_time(),
+            "public_logged": False,
+            "source": "clone",
+        }
+        try:
+            self.orders.insert_one(dict(order))
+        except Exception as exc:
+            logger.error("clone %s server1 order insert failed: %r", self.slot, exc)
+
+        await self.show(
+            cq.message,
+            "<h2>✅ Number Purchased — Server 1 (Main Server)</h2>"
+            "<blockquote>"
+            f"🌍 <b>Country:</b> {ui._esc(row['name'])}<br>"
+            f"📞 <b>Number:</b> <code>+{ui._esc(number.lstrip('+'))}</code><br>"
+            f"🏷️ <b>Price Paid:</b> <code>{money(price)}</code><br>"
+            f"💰 <b>Balance:</b> <code>{ui.display_money(fresh, fresh.get('balance'))}</code>"
+            "</blockquote>"
+            "<p>👇 <i>Log in to Telegram with this number, then tap Get Code:</i></p>",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [ui.premium_button(text="📩 Get Code",
+                                   callback_data=f"cl_code:{order['_id']}"),
+                 ui.premium_button(text="📋 Copy Number",
+                                   copy_text=CopyTextButton(text=f"+{number.lstrip('+')}"))],
+                [ui.premium_button(text="⬅️ Servers", callback_data="cl_buy")],
+            ]),
+        )
+        await self.notify_owner(
+            "<h2>🛒 New Purchase — Server 1 (Main Server)</h2>"
+            "<blockquote>"
+            f"👤 <b>User:</b> @{ui._esc(order['username'] or 'N/A')} · "
+            f"<code>{user_id}</code><br>"
+            f"🌍 <b>Country:</b> {ui._esc(order['country'])}<br>"
+            f"📞 <b>Number:</b> <code>+{ui._esc(number.lstrip('+'))}</code><br>"
+            f"🏷️ <b>Price:</b> <code>{money(price)}</code>"
+            "</blockquote>"
+        )
 
     # ===================== lifecycle =====================
     async def start(self) -> None:

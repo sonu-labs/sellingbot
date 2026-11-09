@@ -37,6 +37,7 @@ from clone_core import (
     DEFAULT_REFERRAL_PERCENT,
     apply_referral,
     credit_balance,
+    cut_balance,
     money,
     reason_short,
     set_clone_api_key,
@@ -728,6 +729,112 @@ def register_admin_handlers(app, dp, show_home) -> None:
         "admin_channel": "business", "updates_channel": "business", "api_key": "api",
         "markup": "pricing", "min_deposit": "pricing", "referral_percent": "pricing",
     }
+
+    # ---------- cut balance (owner) ----------
+    @dp.callback_query(F.data == "cl_cutbal")
+    async def cb_cut_balance(cq: CallbackQuery, state: FSMContext):
+        if not app.is_owner(cq.from_user.id):
+            return await cq.answer("Only the owner can use this.", show_alert=True)
+        await state.set_state(states.cut_user)
+        stats = app.stats()
+        await app.show(
+            cq.message,
+            "<h2>✂️ Cut Balance — Step 1/2</h2>"
+            "<blockquote>"
+            f"👥 <b>Users:</b> <code>{stats.get('users', 0):,}</code> · "
+            f"💰 <b>Wallet money held:</b> <code>{money(stats.get('balances'))}</code>"
+            "</blockquote>"
+            "<blockquote>Send the <b>Telegram ID</b> of the user whose balance you "
+            "want to cut (the user gets a notification).</blockquote>",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="❌ Cancel", callback_data="cl_adm:users")],
+            ]),
+        )
+        await cq.answer()
+
+    @dp.message(StateFilter(states.cut_user))
+    async def on_cut_user(message: Message, state: FSMContext):
+        if not app.is_owner(message.from_user.id):
+            return
+        raw = re.sub(r"[^0-9]", "", message.text or "")
+        account = app.users.find_one({"_id": int(raw)}) if raw else None
+        if not account:
+            return await message.answer(
+                "❌ No user with that ID has started this bot. Try again or tap Cancel.",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [premium_button(text="❌ Cancel", callback_data="cl_adm:users")],
+                ]),
+            )
+        await state.update_data(cut_user=int(raw))
+        await state.set_state(states.cut_amount)
+        await message.answer(
+            "<h2>✂️ Cut Balance — Step 2/2</h2>"
+            "<blockquote>"
+            f"🆔 <b>User:</b> <code>{int(raw)}</code><br>"
+            f"👤 <b>Username:</b> <code>@{ui._esc(account.get('username') or 'N/A')}</code><br>"
+            f"💰 <b>Balance now:</b> "
+            f"<code>{ui.display_money(account, account.get('balance'))}</code>"
+            "</blockquote>"
+            "<blockquote>Send how much to cut from <b>this wallet</b> — the amount is "
+            "never more than the balance, so it can not go negative.</blockquote>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="❌ Cancel", callback_data="cl_adm:users")],
+            ]),
+        )
+
+    @dp.message(StateFilter(states.cut_amount))
+    async def on_cut_amount(message: Message, state: FSMContext):
+        if not app.is_owner(message.from_user.id):
+            return
+        data = await state.get_data()
+        user_id = data.get("cut_user")
+        await state.clear()
+        raw = re.sub(r"[^0-9.]", "", message.text or "")
+        try:
+            amount = round(float(raw), 2)
+        except ValueError:
+            return await message.answer("❌ Send a number, for example <code>50</code>.",
+                                        parse_mode="HTML")
+        try:
+            cut, remaining = cut_balance(app.users, user_id, amount)
+        except ValueError as exc:
+            return await message.answer(f"❌ {ui._esc(str(exc))}", parse_mode="HTML")
+        try:
+            await app.bot.send_message(
+                int(user_id),
+                "<h2>✂️ Balance Adjusted</h2>"
+                "<blockquote>"
+                f"➖ <b>Cut:</b> <code>{money(cut)}</code><br>"
+                f"💰 <b>New balance:</b> <code>{money(remaining)}</code>"
+                "</blockquote>"
+                "<p>❓ <i>Think this is a mistake? Contact support.</i></p>",
+            )
+        except Exception:
+            pass
+        await message.answer(
+            "<h2>✅ Balance Cut</h2>"
+            "<blockquote>"
+            f"🆔 <b>User:</b> <code>{user_id}</code><br>"
+            f"➖ <b>Cut:</b> <code>{money(cut)}</code><br>"
+            f"💰 <b>New balance:</b> <code>{money(remaining)}</code>"
+            "</blockquote>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="✂️ Cut Again", callback_data="cl_cutbal")],
+                [premium_button(text="⬅️ Users", callback_data="cl_adm:users")],
+            ]),
+        )
+        await app.log_sales(
+            "<h2>✂️ Balance Cut — Owner</h2>"
+            "<blockquote>"
+            f"🆔 <b>User:</b> <code>{user_id}</code><br>"
+            f"➖ <b>Cut:</b> <code>{money(cut)}</code><br>"
+            f"💰 <b>Left:</b> <code>{money(remaining)}</code>"
+            "</blockquote>",
+            channels=("admin_channel",),
+        )
 
     # ---------- gift codes (Redeem) ----------
     @dp.callback_query(F.data == "cl_gift")
