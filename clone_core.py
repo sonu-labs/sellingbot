@@ -209,6 +209,94 @@ def default_markup(settings_col) -> float:
         return DEFAULT_MARKUP
 
 
+PROFIT_FIELDS = {1: "profit_s1", 2: "profit_s2"}
+
+
+def effective_profit(cfg: dict, server: int, fallback: float = 0.0) -> float:
+    """Profit % for one server: its own field, then ``markup``, then ``fallback``.
+
+    The clone owner sets **two separate** profit numbers (Server 1 and Server 2).
+    A clone that never touched them keeps the old single ``markup`` value, so no
+    existing bot changes its prices after the upgrade.
+    """
+    cfg = cfg or {}
+    for key in (PROFIT_FIELDS.get(int(server), ""), "markup"):
+        if not key:
+            continue
+        value = cfg.get(key)
+        if value is None or value == "":
+            continue
+        try:
+            return max(0.0, float(value))
+        except (TypeError, ValueError):
+            continue
+    try:
+        return max(0.0, float(fallback or 0.0))
+    except (TypeError, ValueError):
+        return 0.0
+
+
+# ===================== the main store's own wallet =====================
+MAIN_USERS_COLLECTION = "users"
+
+
+def main_store_user(db, owner_id):
+    """The clone owner's account **in the main store bot**."""
+    uid = _as_user_id(owner_id)
+    if db is None or uid is None:
+        return None
+    try:
+        return db[MAIN_USERS_COLLECTION].find_one({"_id": uid})
+    except Exception:
+        return None
+
+
+def main_store_balance(db, owner_id) -> float:
+    """How much money the clone owner still has in the main store bot."""
+    doc = main_store_user(db, owner_id) or {}
+    try:
+        return round(float(doc.get("balance") or 0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def main_store_debit(db, owner_id, amount) -> bool:
+    """Atomic debit from the clone owner's **main store** wallet.
+
+    ``False`` means the owner does not have enough money there, so the clone
+    must not sell — the buyer sees “purchase failed, contact support”.
+    """
+    uid = _as_user_id(owner_id)
+    try:
+        amount = round(float(amount), 2)
+    except (TypeError, ValueError):
+        return False
+    if db is None or uid is None or amount <= 0:
+        return False
+    result = db[MAIN_USERS_COLLECTION].update_one(
+        {"_id": uid, "balance": {"$gte": amount}},
+        {"$inc": {"balance": -amount}},
+    )
+    return bool(getattr(result, "modified_count", 0))
+
+
+def main_store_credit(db, owner_id, amount) -> float:
+    """Credit back the clone owner's main store wallet (rollback / refund)."""
+    uid = _as_user_id(owner_id)
+    try:
+        amount = round(float(amount), 2)
+    except (TypeError, ValueError):
+        return main_store_balance(db, owner_id)
+    if db is None or uid is None or amount <= 0:
+        return main_store_balance(db, owner_id)
+    db[MAIN_USERS_COLLECTION].update_one(
+        {"_id": uid},
+        {"$inc": {"balance": amount}},
+        upsert=True,
+    )
+    return main_store_balance(db, owner_id)
+
+
 def set_api_base(settings_col, base, admin_id=None) -> str:
     value = validate_api_base(base)
     settings_col.update_one(
@@ -552,7 +640,9 @@ CLONE_DEFAULTS = {
     # stock API — the endpoint is fixed by the main store and never editable
     "api_key": None,
     # business
-    "markup": None,                    # None → main bot's default markup
+    "markup": None,                    # legacy / fallback profit for both servers
+    "profit_s1": None,                 # Server 1 (Main Server) profit %
+    "profit_s2": None,                 # Server 2 (Good Quality) profit %
     "min_deposit": DEFAULT_MIN_DEPOSIT,
     "referral_percent": DEFAULT_REFERRAL_PERCENT,
     "maintenance": False,

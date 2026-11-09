@@ -39,6 +39,15 @@ from clone_core import (
 MIN_USDT = 0.1
 UPI_INVOICE_EXPIRY_MIN = 60
 
+# QR images live in Telegram, so the setting holds a ``file_id``. Older / main
+# bot documents may use another key name — every reader goes through
+# :func:`field_value`, so both spellings keep working.
+QR_FIELDS = ("fampay_qr_file_id", "manual_upi_qr")
+FIELD_ALIASES: dict[str, tuple[str, ...]] = {
+    "fampay_qr_file_id": ("fampay_qr_file_id", "fampay_qr", "fampay_qr_id"),
+    "manual_upi_qr": ("manual_upi_qr", "manual_upi_qr_file_id"),
+}
+
 # field → (label, hint, secret)
 FIELD_META: dict[str, tuple[str, str, bool]] = {
     "fampay_key": ("🔑 FamPay API Key",
@@ -219,8 +228,10 @@ def set_payment_field(col, field: str, value) -> str | None:
                  "oxapay_key"}:
         if raw and (len(raw) < 6 or any(ch.isspace() for ch in raw)):
             raise ValueError("That key looks wrong (too short or contains spaces).")
-    if field == "fampay_qr_file_id" and raw and not raw.isdigit():
-        raise ValueError("Send the QR as a photo.")
+    if field in QR_FIELDS:
+        if raw and len(raw) > 512:
+            raise ValueError("That does not look like a Telegram file id — send the "
+                             "QR as a photo.")
     update_clone_settings(col, **{field: raw or None})
     return raw or None
 
@@ -229,7 +240,7 @@ def provider_ready(cfg: dict, provider: str) -> bool:
     spec = PROVIDERS.get(provider)
     if not spec:
         return False
-    return all(str(cfg.get(field) or "").strip() for field in spec["required"])
+    return all(raw_field(cfg, field) for field in spec["required"])
 
 
 def available_methods(cfg: dict) -> list[str]:
@@ -237,8 +248,19 @@ def available_methods(cfg: dict) -> list[str]:
     return [key for key in PROVIDER_ORDER if provider_ready(cfg, key)]
 
 
+def raw_field(cfg: dict, field: str) -> str:
+    """Raw stored value, honouring the alias names (QR images especially)."""
+    for key in FIELD_ALIASES.get(field, (field,)):
+        value = (cfg or {}).get(key)
+        if value not in (None, ""):
+            return str(value).strip()
+    return ""
+
+
 def field_value(cfg: dict, field: str) -> str:
-    value = cfg.get(field)
+    if field in QR_FIELDS:
+        return "QR image set ✅" if raw_field(cfg, field) else "Not set ❌"
+    value = (cfg or {}).get(field)
     if value is None or value == "":
         return "Not set"
     if FIELD_META[field][2]:
@@ -253,7 +275,7 @@ def field_value(cfg: dict, field: str) -> str:
 def provider_status_line(cfg: dict, provider: str) -> str:
     spec = PROVIDERS[provider]
     ready = provider_ready(cfg, provider)
-    done = sum(1 for f in spec["fields"] if str(cfg.get(f) or "").strip())
+    done = sum(1 for f in spec["fields"] if raw_field(cfg, f))
     dot = "🟢" if ready else ("🟡" if done else "⚪")
     return f"{dot} {spec['title']}"
 

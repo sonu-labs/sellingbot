@@ -1247,7 +1247,11 @@ async def more_menu(cq: CallbackQuery):
             InlineKeyboardButton(text=f"💵 {tr(user, 'how_sell')}", url=f"https://t.me/{UPDATES}"),
         ],
         [InlineKeyboardButton(text=f"💳 {tr(user, 'how_recharge')}", url=f"https://t.me/{UPDATES}")],
-        [InlineKeyboardButton(text="🤖 My Own Bot", callback_data="myclone")],
+        [InlineKeyboardButton(
+            text=clone_system.mybot_menu_label(
+                user, has_bot=clone_system.owner_slot(settings_col, cq.from_user.id)
+                is not None),
+            callback_data="myclone")],
         [InlineKeyboardButton(text=f"⚙️ {tr(user, 'settings')}", callback_data="settings")],
         [InlineKeyboardButton(text=f"⬅️ {tr(user, 'back')}", callback_data="back_main")],
     ])

@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+from datetime import datetime, timedelta, timezone
 from typing import Callable
 
 from aiogram import F
@@ -38,7 +40,9 @@ from aiogram.types import (
     Message,
 )
 
+import clone_i18n
 import clone_pay  # noqa: F401  (re-exported: payment helpers)
+import i18n
 import clone_ui as ui
 from clone_app import CloneApp
 from clone_core import (  # noqa: F401  (re-exported for bot.py / tests / harness)
@@ -69,6 +73,10 @@ from clone_core import (  # noqa: F401  (re-exported for bot.py / tests / harnes
     default_markup,
     delete_slot,
     disconnect_slot,
+    effective_profit,
+    main_store_balance,
+    main_store_credit,
+    main_store_debit,
     migrate_slot_data,
     owner_collections,
     get_config,
@@ -94,6 +102,55 @@ from clone_core import (  # noqa: F401  (re-exported for bot.py / tests / harnes
 from clone_pay import PROVIDER_ORDER, PROVIDERS, available_methods, provider_ready
 
 logger = logging.getLogger("clone")
+
+# ==========================================================================
+#  launch schedule — clone creation opens on 20 November (UTC)
+#  Already created clones are never touched: they keep running exactly as
+#  they are, before, on and after that date.
+# ==========================================================================
+CLONE_LAUNCH_DEFAULT = datetime(2026, 11, 20, 0, 0, tzinfo=timezone.utc)
+
+
+def clone_launch_at() -> datetime:
+    """The moment new clones can be created (``CLONE_LAUNCH_AT`` overrides)."""
+    raw = str(os.getenv("CLONE_LAUNCH_AT") or "").strip()
+    if not raw:
+        return CLONE_LAUNCH_DEFAULT
+    for fmt in ("%Y-%m-%d", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"):
+        try:
+            parsed = datetime.strptime(raw, fmt)
+            return parsed.replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return CLONE_LAUNCH_DEFAULT
+
+
+def clone_creation_open(now: datetime | None = None) -> bool:
+    """``True`` once the launch date has arrived (UTC)."""
+    now = now or datetime.now(timezone.utc)
+    return now >= clone_launch_at()
+
+
+def clone_launch_label(user: dict | None = None) -> str:
+    """“20 November 2026” in the user's language (month names localised)."""
+    moment = clone_launch_at()
+    lang = clone_i18n.language_of(user or {})
+    months = {
+        "en": ("January February March April May June July August September October "
+               "November December").split(),
+        "ru": ("января февраля марта апреля мая июня июля августа сентября октября "
+               "ноября декабря").split(),
+        "ar": ("يناير فبراير مارس أبريل مايو يونيو يوليو أغسطس سبتمبر أكتوبر نوفمبر "
+               "ديسمبر").split(),
+        "zh": [f"{i}月" for i in range(1, 13)],
+        "id": ("Januari Februari Maret April Mei Juni Juli Agustus September Oktober "
+               "November Desember").split(),
+    }.get(lang, None) or ("January February March April May June July August September "
+                          "October November December").split()
+    if lang == "zh":
+        return f"{moment.year}年{months[moment.month - 1]}{moment.day}日"
+    return f"{moment.day} {months[moment.month - 1]} {moment.year}"
+
 
 def main_menu_markup(user: dict | None = None):
     """Main menu: Buy · Recharge/Account · Refer/More · Support."""
@@ -236,7 +293,7 @@ def hub_text(settings_col, db=None) -> str:
             + (f"<br>  ⚠️ {_esc(error)}" if error and not slot["running"] else "")
         )
     if not lines:
-        lines = ["• No clone yet — a user creates one from <b>More → 🤖 My Own Bot</b>."]
+        lines = ["• No clone yet — a user creates one from <b>More → 🤖 Create My Own Bot</b>."]
     return (
         "<h2>🤖 Clone Bots</h2>"
         "<blockquote>"
@@ -644,96 +701,136 @@ def register_hub_handlers(dp, *, bot, settings_col, db, admin_ids,
 # ==========================================================================
 #  user side: “My Own Bot” (1 user = 1 clone)
 # ==========================================================================
-def mybot_text(slot: dict | None, stats: dict, *, bot_name: str = "") -> str:
+def soon_text(user: dict | None = None) -> str:
+    """Professional “Bot Clone — Available Soon” card (localised)."""
+    return (
+        f"<h2>{clone_i18n.t(user, 'soon_title')}</h2>"
+        f"<blockquote>{clone_i18n.t(user, 'soon_intro')}</blockquote>"
+        "<blockquote>"
+        f"{clone_i18n.t(user, 'soon_date', date=clone_launch_label(user))}<br>"
+        f"{clone_i18n.t(user, 'soon_features')}"
+        "</blockquote>"
+        f"<blockquote>{clone_i18n.t(user, 'soon_footer')}</blockquote>"
+    )
+
+
+def soon_markup(user: dict | None = None) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [ui.premium_button(text=clone_i18n.t(user, "soon_btn"),
+                           callback_data="myclone_notify")],
+        [ui.premium_button(text=f"⬅️ {_back_label(user)}", callback_data="more_menu")],
+    ])
+
+
+def _back_label(user: dict | None = None) -> str:
+    """Localised “Back” for the main-bot side (main i18n catalogue)."""
+    try:
+        return i18n.tr(user or {}, "back")
+    except Exception:                                  # pragma: no cover
+        return "Back"
+
+
+def mybot_menu_label(user: dict | None = None, *, has_bot: bool = False) -> str:
+    """More-menu label: “Create My Own Bot” before, “My Clone Bot” after."""
+    key = "menu_my_bot" if has_bot else "menu_create_bot"
+    return f"🤖 {clone_i18n.t(user, key)}"
+
+
+def mybot_text(slot: dict | None, stats: dict, *, bot_name: str = "",
+               user: dict | None = None) -> str:
+    """Create screen (no bot yet) or the live card of the user's own clone."""
     if slot is None:
         return (
-            "<h2>🤖 My Own Bot</h2>"
-            "<blockquote>"
-            "Run your <b>own</b> store bot — your token, your shop, your admin panel.<br>"
-            "📌 <b>Rule:</b> one user can run <b>one clone bot</b> at a time."
-            "</blockquote>"
-            "<blockquote>"
-            "<b>How to create it</b><br>"
-            "1️⃣ Open <b>@BotFather</b> → send <code>/newbot</code><br>"
-            "2️⃣ Give it a <b>name</b>, then a <b>username</b> ending in <code>bot</code><br>"
-            "3️⃣ BotFather replies with a token (<code>123456789:AAH…</code>)<br>"
-            "4️⃣ Send that token here — your bot goes live in seconds"
-            "</blockquote>"
-            "<blockquote>"
-            "After it starts, open your bot and send <code>/admin</code>:<br>"
-            "🔑 <b>API &amp; Stock</b> — the API key you bought from this store "
-            "(without it the shop shows “Service Busy”)<br>"
-            "🏷 <b>Pricing</b> — your profit % over the store price<br>"
-            "💳 <b>Payments</b> — your own FamPay / UPI / Binance / OxaPay accounts<br>"
-            "💼 <b>Business</b> — store name, support and log channels"
-            "</blockquote>"
-            "<p>👇 <i>Ready? Send your bot token:</i></p>"
+            f"<h2>🤖 {clone_i18n.t(user, 'menu_create_bot')}</h2>"
+            f"<blockquote>{clone_i18n.t(user, 'mybot_intro')}</blockquote>"
+            f"<blockquote>{clone_i18n.t(user, 'mybot_howto')}</blockquote>"
+            f"<blockquote>{clone_i18n.t(user, 'mybot_after')}</blockquote>"
+            f"<p>👇 <i>{clone_i18n.t(user, 'mybot_ready')}</i></p>"
         )
     name = bot_name or f"Clone #{slot['slot']}"
     running = bool(slot["running"])
-    status = "🟢 running" if running else "⏸ stopped"
-    hint = ("Your bot is live — buyers can buy right now."
-            if running else "Your bot is off. Tap ▶️ Start to bring it back.")
+    status = clone_i18n.t(user, "stat_running" if running else "stat_stopped")
+    hint = clone_i18n.t(user, "mybot_live_hint" if running else "mybot_off_hint")
     return (
-        f"<h2>🤖 My Bot — {_esc(name)}</h2>"
+        f"<h2>🤖 {clone_i18n.t(user, 'menu_my_bot')} — {_esc(name)}</h2>"
         "<blockquote>"
-        f"🤖 <b>Bot:</b> @{_esc(slot['username'] or '—')}<br>"
-        f"📌 <b>Status:</b> {status}<br>"
-        f"👥 <b>Users:</b> <code>{stats.get('users', 0):,}</code> · "
-        f"🛒 <b>Orders:</b> <code>{stats.get('orders', 0):,}</code><br>"
-        f"💰 <b>Sales:</b> <code>{money(stats.get('sales'))}</code>"
+        f"{clone_i18n.t(user, 'lbl_bot')} @{_esc(slot['username'] or '—')}<br>"
+        f"{clone_i18n.t(user, 'lbl_status')} {status}<br>"
+        f"{clone_i18n.t(user, 'lbl_users')} <code>{stats.get('users', 0):,}</code> · "
+        f"{clone_i18n.t(user, 'lbl_orders')} <code>{stats.get('orders', 0):,}</code><br>"
+        f"{clone_i18n.t(user, 'lbl_sales')} <code>{money(stats.get('sales'))}</code>"
         "</blockquote>"
         "<blockquote>"
         f"{hint}<br>"
-        "🔑 <b>API key, profit % and payment methods</b> are set inside your bot with "
-        "<code>/admin</code>."
+        f"{clone_i18n.t(user, 'mybot_admin_hint')}"
         "</blockquote>"
         "<blockquote>"
-        "⏸ <b>Stop</b> — pause the bot, your token stays saved.<br>"
-        "🚪 <b>Disconnect</b> — remove this bot and free the slot, so you can create a "
-        "new one later."
+        f"{clone_i18n.t(user, 'mybot_stop_hint')}<br>"
+        f"{clone_i18n.t(user, 'mybot_disconnect_hint')}"
         "</blockquote>"
     )
 
 
-def mybot_markup(slot: dict | None) -> InlineKeyboardMarkup:
+def mybot_markup(slot: dict | None, user: dict | None = None) -> InlineKeyboardMarkup:
     if slot is None:
         return InlineKeyboardMarkup(inline_keyboard=[
-            [ui.premium_button(text="➕ Create My Bot", callback_data="myclone_new")],
-            [ui.premium_button(text="⬅️ Back", callback_data="more_menu")],
+            [ui.premium_button(text=clone_i18n.t(user, "btn_create_bot"),
+                               callback_data="myclone_new")],
+            [ui.premium_button(text=f"⬅️ {_back_label(user)}", callback_data="more_menu")],
         ])
     rows = []
     if slot["username"]:
-        rows.append([ui.premium_button(text="🚀 Open My Bot",
+        rows.append([ui.premium_button(text=clone_i18n.t(user, "btn_open_bot"),
                                        url=f"https://t.me/{slot['username']}")])
     if slot["running"]:
-        rows.append([ui.premium_button(text="⏸ Stop Bot", callback_data="myclone_stop"),
-                     ui.premium_button(text="🔄 Refresh", callback_data="myclone")])
+        rows.append([ui.premium_button(text=clone_i18n.t(user, "btn_stop_bot"),
+                                       callback_data="myclone_stop"),
+                     ui.premium_button(text=clone_i18n.t(user, "btn_refresh_bot"),
+                                       callback_data="myclone")])
     else:
-        rows.append([ui.premium_button(text="▶️ Start Bot", callback_data="myclone_start"),
-                     ui.premium_button(text="🔄 Refresh", callback_data="myclone")])
-    rows.append([ui.premium_button(text="🚪 Disconnect Bot",
+        rows.append([ui.premium_button(text=clone_i18n.t(user, "btn_start_bot"),
+                                       callback_data="myclone_start"),
+                     ui.premium_button(text=clone_i18n.t(user, "btn_refresh_bot"),
+                                       callback_data="myclone")])
+    rows.append([ui.premium_button(text=clone_i18n.t(user, "btn_disconnect_bot"),
                                    callback_data="myclone_disconnect")])
-    rows.append([ui.premium_button(text="⬅️ Back", callback_data="more_menu")])
+    rows.append([ui.premium_button(text=f"⬅️ {_back_label(user)}",
+                                   callback_data="more_menu")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
-    """*My Own Bot* in the main bot: one clone per user, created in two taps."""
+    """*Create My Own Bot* in the main bot: one clone per user, two taps.
+
+    Creation unlocks on **20 November** (``CLONE_LAUNCH_AT``). Clones that were
+    created earlier keep running exactly as they are — before the date, while
+    the shop shows “Bot Clone Available Soon”, and after it.
+    """
 
     class MyBotStates(StatesGroup):
         token = State()
 
+    def user_doc(user_id) -> dict:
+        try:
+            return db["users"].find_one({"_id": int(user_id)}) or {}
+        except Exception:                                  # pragma: no cover
+            return {}
+
     async def show_mybot(target, user_id, edit=True):
         slot_n = owner_slot(settings_col, user_id)
         slot = slot_config(settings_col, slot_n) if slot_n else None
-        stats = clone_stats(db, slot_n, user_id) if slot_n else {}
-        name = ""
-        if slot_n:
-            name = str(clone_settings(clone_collections(db, slot_n, user_id)["settings"])
-                       .get("bot_name") or slot["username"] or "")
-        text = mybot_text(slot, stats, bot_name=name)
-        markup = mybot_markup(slot)
+        account = user_doc(user_id)
+        if slot is None and not clone_creation_open():
+            text, markup = soon_text(account), soon_markup(account)
+        else:
+            stats = clone_stats(db, slot_n, user_id) if slot_n else {}
+            name = ""
+            if slot_n:
+                name = str(clone_settings(
+                    clone_collections(db, slot_n, user_id)["settings"])
+                    .get("bot_name") or slot["username"] or "")
+            text = mybot_text(slot, stats, bot_name=name, user=account)
+            markup = mybot_markup(slot, account)
         if edit:
             await ui.safe_edit_or_send(bot, target, text, reply_markup=markup)
         else:
@@ -747,6 +844,23 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
     async def cb_mybot(cq: CallbackQuery):
         await show_mybot(cq.message, cq.from_user.id, edit=True)
         await cq.answer()
+
+    @dp.callback_query(F.data == "myclone_notify")
+    async def cb_mybot_notify(cq: CallbackQuery):
+        """“Notify me” on the Available Soon card — the user is put on the list."""
+        try:
+            settings_col.update_one(
+                {"_id": f"clone_notify:{int(cq.from_user.id)}"},
+                {"$set": {"user_id": int(cq.from_user.id),
+                          "username": cq.from_user.username or "",
+                          "notified_at": None,
+                          "created_at": str(clone_launch_at())}},
+                upsert=True,
+            )
+        except Exception as exc:                          # pragma: no cover
+            logger.warning("clone notify save failed: %r", exc)
+        await cq.answer(clone_i18n.t(user_doc(cq.from_user.id), "soon_notified"),
+                        show_alert=True)
 
     @dp.callback_query(F.data == "myclone_start")
     async def cb_mybot_start(cq: CallbackQuery):
@@ -780,7 +894,7 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
         slot = slot_config(settings_col, slot_n)
         await ui.safe_edit_or_send(
             bot, cq.message,
-            "<h2>🚪 Disconnect My Bot?</h2>"
+            "<h2>🚪 Disconnect My Clone Bot?</h2>"
             "<blockquote>"
             f"🤖 <b>Bot:</b> @{_esc(slot['username'] or '—')}<br>"
             "📌 <b>After this:</b> the bot stops working and is removed from your "
@@ -813,19 +927,23 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
         if owner_slot(settings_col, cq.from_user.id) is not None:
             return await cq.answer("You already created your clone (one per user).",
                                    show_alert=True)
+        if not clone_creation_open():
+            account = user_doc(cq.from_user.id)
+            await show_mybot(cq.message, cq.from_user.id, edit=True)
+            return await cq.answer(
+                clone_i18n.t(account, "alert_soon", date=clone_launch_label(account)),
+                show_alert=True,
+            )
         await state.set_state(MyBotStates.token)
+        account = user_doc(cq.from_user.id)
         await cq.message.answer(
-            "<h2>🗝 Send Your Bot Token</h2>"
-            "<blockquote>"
-            "1️⃣ Open <b>@BotFather</b> and send <code>/newbot</code><br>"
-            "2️⃣ Name your store, then choose a username ending in <code>bot</code><br>"
-            "3️⃣ Copy the token he sends back (<code>123456789:AAH…</code>)<br>"
-            "4️⃣ Paste it here — the bot starts instantly and <b>you</b> are its admin"
-            "</blockquote>"
+            f"<h2>🗝 {clone_i18n.t(account, 'mybot_ready')}</h2>"
+            f"<blockquote>{clone_i18n.t(account, 'mybot_howto')}</blockquote>"
             "<blockquote>🔒 The message is deleted right after we read it.</blockquote>",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-                ui.premium_button(text="❌ Cancel", callback_data="myclone"),
+                ui.premium_button(text=clone_i18n.t(account, "btn_cancel"),
+                                  callback_data="myclone"),
             ]]),
         )
         await cq.answer()
@@ -854,30 +972,27 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
             return await message.answer(f"❌ {_esc(str(exc))}", parse_mode="HTML")
         started, start_msg = await start_slot(slot_n, db=db, settings_col=settings_col,
                                               admin_ids=admin_ids)
+        account = user_doc(message.from_user.id)
         await message.answer(
-            "<h2>✅ Your Bot Is Ready</h2>"
+            f"<h2>✅ {clone_i18n.t(account, 'menu_my_bot')}</h2>"
             "<blockquote>"
-            f"🤖 <b>Bot:</b> @{_esc(info)}<br>"
-            f"👤 <b>Admin:</b> <code>{message.from_user.id}</code><br>"
-            f"📌 <b>Status:</b> {'🟢 running' if started else '⚠️ ' + _esc(start_msg)}"
+            f"{clone_i18n.t(account, 'lbl_bot')} @{_esc(info)}<br>"
+            f"{clone_i18n.t(account, 'lbl_user_id')} <code>{message.from_user.id}</code><br>"
+            f"{clone_i18n.t(account, 'lbl_status')} "
+            f"{clone_i18n.t(account, 'stat_running') if started else '⚠️ ' + _esc(start_msg)}"
             "</blockquote>"
+            f"<blockquote>{clone_i18n.t(account, 'mybot_after')}</blockquote>"
             "<blockquote>"
-            "<b>Next steps inside your bot</b><br>"
-            "1️⃣ Send <code>/admin</code><br>"
-            "2️⃣ 🔑 <b>API &amp; Stock</b> → paste the API key you bought from this store "
-            "(the shop shows “Service Busy” until then)<br>"
-            "3️⃣ 🏷 <b>Pricing</b> → set your profit %<br>"
-            "4️⃣ 💳 <b>Payments</b> → your FamPay / UPI / Binance / OxaPay accounts<br>"
-            "5️⃣ 💼 <b>Business</b> → store name, support, log channels"
+            f"{clone_i18n.t(account, 'mybot_stop_hint')}<br>"
+            f"{clone_i18n.t(account, 'mybot_disconnect_hint')}"
             "</blockquote>"
-            "<blockquote>"
-            "⏸ Stop or 🚪 disconnect any time from <b>More → 🤖 My Own Bot</b>."
-            "</blockquote>"
-            "<p>👇 <i>Open the bot and tap start:</i></p>",
+            f"<p>👇 <i>{clone_i18n.t(account, 'btn_open_bot')}</i></p>",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [ui.premium_button(text="🚀 Open My Bot", url=f"https://t.me/{info}")],
-                [ui.premium_button(text="🔄 Refresh", callback_data="myclone")],
+                [ui.premium_button(text=clone_i18n.t(account, "btn_open_bot"),
+                                   url=f"https://t.me/{info}")],
+                [ui.premium_button(text=clone_i18n.t(account, "btn_refresh_bot"),
+                                   callback_data="myclone")],
             ]),
         )
 
@@ -898,6 +1013,9 @@ __all__ = [
     "stop_all", "stop_slot", "token_in_use", "update_clone_settings",
     "validate_token", "more_markup", "countries_markup", "available_methods",
     "set_clone_api_key",
+    "effective_profit", "main_store_balance", "main_store_credit", "main_store_debit",
+    "clone_launch_at", "clone_creation_open", "clone_launch_label", "mybot_menu_label",
+    "soon_text", "soon_markup",
     "provider_ready",
     "PROVIDERS", "PROVIDER_ORDER", "clone_pay",
 ]

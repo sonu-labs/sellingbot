@@ -22,6 +22,7 @@ Statistics — each one a separate screen with its own buttons.
 
 from __future__ import annotations
 
+import clone_i18n
 import country_flags
 import developer_api
 import i18n
@@ -29,6 +30,7 @@ from clone_core import (
     COUNTRY_PAGE,
     DEFAULT_MIN_DEPOSIT,
     DEFAULT_REFERRAL_PERCENT,
+    effective_profit,
     money,
 )
 from clone_pay import (
@@ -55,9 +57,17 @@ BRAND = "Store"
 
 # ===================== labels =====================
 def label(user: dict | None, key: str) -> str:
-    """Translated label with a clean English fallback."""
+    """Translated menu label with a clean English fallback."""
     try:
         return i18n.tr(user, key)
+    except Exception:                        # pragma: no cover
+        return key
+
+
+def _t(user: dict | None, key: str, **kwargs) -> str:
+    """Clone screen text in the user's own language (English is the fallback)."""
+    try:
+        return clone_i18n.t(user, key, **kwargs)
     except Exception:                        # pragma: no cover
         return key
 
@@ -115,39 +125,59 @@ def more_markup(user: dict | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def language_markup(current: str | None, *, back: bool = True) -> InlineKeyboardMarkup:
+def language_markup(current: str | None, *, back: bool = True,
+                    user: dict | None = None) -> InlineKeyboardMarkup:
     rows = []
     for code, (_flag, name) in i18n.LANGUAGES.items():
         mark = "• " if code == (current or "en") else ""
         rows.append([premium_button(text=f"{mark}{name}", callback_data=f"cl_lang:{code}")])
     if back:
-        rows.append([premium_button(text="⬅️ Back", callback_data="cl_settings")])
+        rows.append([premium_button(text=f"⬅️ {_t(user, 'btn_menu')}",
+                                    callback_data="cl_settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def currency_markup(current: str | None, *, back: bool = True) -> InlineKeyboardMarkup:
+def currency_markup(current: str | None, *, back: bool = True,
+                    user: dict | None = None) -> InlineKeyboardMarkup:
     rows = []
     for code, (symbol, name) in i18n.CURRENCIES.items():
         mark = "• " if code == (current or "INR") else ""
         rows.append([premium_button(text=f"{mark}{symbol} {name}",
                                     callback_data=f"cl_cur:{code}")])
     if back:
-        rows.append([premium_button(text="⬅️ Back", callback_data="cl_settings")])
+        rows.append([premium_button(text=f"⬅️ {_t(user, 'btn_menu')}",
+                                    callback_data="cl_settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _grid(buttons: list[InlineKeyboardButton]) -> list[list[InlineKeyboardButton]]:
+    """Two columns: the first half on the left, the second half on the right."""
+    if len(buttons) < 2:
+        return [[b] for b in buttons]
+    half = (len(buttons) + 1) // 2
+    left, right = buttons[:half], buttons[half:]
+    rows = []
+    for index, button in enumerate(left):
+        row = [button]
+        if index < len(right):
+            row.append(right[index])
+        rows.append(row)
+    return rows
 
 
 def countries_markup(rows: list[dict], page: int, user: dict | None = None,
                      *, server: int = 2) -> InlineKeyboardMarkup:
-    """Country grid. ``server=1`` uses the Server 1 callback namespace."""
+    """Country grid — ``COUNTRY_PAGE`` (20) per page in **two columns of 10**."""
     pick, pager = ("cl_s1c", "cl_s1p") if int(server) == 1 else ("cl_c", "cl_cp")
-    kb_rows: list[list[InlineKeyboardButton]] = []
     start = page * COUNTRY_PAGE
+    buttons: list[InlineKeyboardButton] = []
     for row in rows[start:start + COUNTRY_PAGE]:
         flag = country_flags.label(row["name"])
-        kb_rows.append([premium_button(
+        buttons.append(premium_button(
             text=f"{flag} — {display_money(user, row['price'])}",
             callback_data=f"{pick}:{row['code']}",
-        )])
+        ))
+    kb_rows: list[list[InlineKeyboardButton]] = _grid(buttons)
     pages = max(1, (len(rows) + COUNTRY_PAGE - 1) // COUNTRY_PAGE)
     if pages > 1:
         nav: list[InlineKeyboardButton] = []
@@ -175,111 +205,153 @@ def confirm_markup(code: str, price: float, enough: bool, user: dict | None = No
     buy = "cl_s1go" if int(server) == 1 else "cl_go"
     return InlineKeyboardMarkup(inline_keyboard=[
         [premium_button(
-            text=(f"✅ Buy Now — {display_money(user, price)}" if enough
-                  else "💳 Recharge First"),
+            text=(_t(user, "btn_buy_now", price=display_money(user, price)) if enough
+                  else _t(user, "btn_recharge_first")),
             callback_data=f"{buy}:{code}" if enough else "cl_recharge",
         )],
-        [premium_button(text="⬅️ Back", callback_data="cl_buy")],
+        [premium_button(text=f"⬅️ {label(user, 'back')}", callback_data="cl_buy")],
     ])
 
 
 # ===================== user texts =====================
-def dashboard_text(user: dict, bot_name: str, *, account: dict | None = None) -> str:
-    """Dashboard: the *clone bot's own name* + the user's real name."""
-    data = account or {}
-    name = user_name(data, "there")
-    return (
-        f"<h2>✈️ {_esc(bot_name or BRAND)}</h2>"
-        f"<blockquote>👋 <b>Welcome, {_esc(name)}!</b><br>"
-        f"🆔 <b>Your ID:</b> <code>{data.get('_id', '—')}</code><br>"
-        f"💰 <b>Balance:</b> <code>{display_money(data, data.get('balance'))}</code>"
-        "</blockquote>"
-        "<p>✨ <i>Choose an option below:</i></p>"
-    )
-
-
 SERVER_TITLES = {
     1: "Server 1 (Main Server)",
     2: "Server 2 (Good Quality)",
 }
 
 
-def servers_text(s1_active: bool, user: dict | None = None) -> str:
-    """Server picker: Server 1 (store stock) · Server 2 (stock API)."""
-    s1 = ("🟢 <code>ACTIVE</code>" if s1_active else "🛠 <code>MAINTENANCE</code>")
+def server_title(server: int, user: dict | None = None) -> str:
+    """Localised server name (English keeps the store wording)."""
+    key = "srv_s1" if int(server) == 1 else "srv_s2"
+    return _t(user, key)
+
+
+def dashboard_text(user: dict, bot_name: str, *, account: dict | None = None) -> str:
+    """Dashboard: the *clone bot's own name* + the user's real name."""
+    data = account or {}
+    name = user_name(data, _t(data, "dash_friend"))
     return (
-        "<h2>✈️ Buy Telegram Account</h2>"
-        "<blockquote>"
-        f"💰 <b>Balance:</b> <code>{display_money(user, (user or {}).get('balance'))}</code>"
+        f"<h2>✈️ {_esc(bot_name or BRAND)}</h2>"
+        f"<blockquote>{_t(data, 'dash_welcome', name=_esc(name))}<br>"
+        f"{_t(data, 'dash_id')} <code>{data.get('_id', '—')}</code><br>"
+        f"{_t(data, 'dash_balance')} <code>{display_money(data, data.get('balance'))}</code>"
         "</blockquote>"
-        "<blockquote>"
-        f"✈️ <b>Server 1 (Main Server):</b> {s1}<br>"
-        "📦 Store accounts · instant login code<br>"
-        "✈️ <b>Server 2 (Good Quality):</b> 🟢 <code>ACTIVE</code><br>"
-        "⚡ Live numbers from the stock API"
-        "</blockquote>"
-        "<p>👇 <i>Pick a server:</i></p>"
+        f"<p>{_t(data, 'dash_choose')}</p>"
     )
 
 
-def servers_markup(s1_active: bool) -> InlineKeyboardMarkup:
+def servers_text(s1_active: bool, user: dict | None = None) -> str:
+    """Server picker: Server 1 (store stock) · Server 2 (stock API)."""
+    user = user or {}
+    s1 = ("🟢 <code>%s</code>" % _t(user, "srv_active") if s1_active
+          else "🛠 <code>%s</code>" % _t(user, "srv_maint"))
+    return (
+        f"<h2>✈️ {_t(user, 'srv_title')}</h2>"
+        "<blockquote>"
+        f"{_t(user, 'dash_balance')} <code>{display_money(user, user.get('balance'))}</code>"
+        "</blockquote>"
+        "<blockquote>"
+        f"✈️ <b>{_t(user, 'srv_s1')}:</b> {s1}<br>"
+        f"{_t(user, 'srv_s1_desc')}<br>"
+        f"✈️ <b>{_t(user, 'srv_s2')}:</b> 🟢 <code>{_t(user, 'srv_active')}</code><br>"
+        f"{_t(user, 'srv_s2_desc')}"
+        "</blockquote>"
+        f"<p>👇 <i>{_t(user, 'srv_pick')}</i></p>"
+    )
+
+
+def servers_markup(s1_active: bool, user: dict | None = None) -> InlineKeyboardMarkup:
+    user = user or {}
     rows = []
     if s1_active:
-        rows.append([premium_button(text="✈️ Server 1 (Main Server)",
+        rows.append([premium_button(text=f"✈️ {_t(user, 'srv_s1')}",
                                     callback_data="cl_srv:1",
                                     icon_custom_emoji_id=TELEGRAM_EMOJI_ID)])
     else:
-        rows.append([premium_button(text="🛠 Server 1 (Main Server) — OFF",
+        rows.append([premium_button(text=f"🛠 {_t(user, 'srv_s1')} — OFF",
                                     callback_data="cl_srv_off:1")])
-    rows.append([premium_button(text="✈️ Server 2 (Good Quality)",
+    rows.append([premium_button(text=f"✈️ {_t(user, 'srv_s2')}",
                                 callback_data="cl_srv:2",
                                 icon_custom_emoji_id=TELEGRAM_EMOJI_ID)])
-    rows.append([premium_button(text="⬅️ Menu", callback_data="cl_home")])
+    rows.append([premium_button(text=f"⬅️ {label(user, 'back')}", callback_data="cl_home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def server_off_text(server: int = 1) -> str:
-    title = SERVER_TITLES.get(int(server), SERVER_TITLES[1])
+def server_off_text(server: int = 1, user: dict | None = None) -> str:
     return (
-        f"<h2>🛠 {title} — Maintenance</h2>"
-        "<blockquote>"
-        "This server is temporarily disabled by the store admin.<br>"
-        "Your wallet balance and orders are <b>100% safe</b>."
-        "</blockquote>"
-        "<p>👇 <i>Pick another server:</i></p>"
+        f"<h2>{_t(user, 'srv_off_title', server=_esc(server_title(server, user)))}</h2>"
+        f"<blockquote>{_t(user, 'srv_off_body')}</blockquote>"
+        f"<p>👇 <i>{_t(user, 'srv_off_hint')}</i></p>"
     )
 
 
 def buy_text(rows: list[dict], page: int, user: dict | None = None,
              *, server: int = 2) -> str:
     pages = max(1, (len(rows) + COUNTRY_PAGE - 1) // COUNTRY_PAGE)
-    title = SERVER_TITLES.get(int(server), SERVER_TITLES[2])
+    title = _esc(server_title(server, user))
     return (
-        f"<h2>🌍 Telegram — {title}</h2>"
+        f"<h2>{_t(user, 'buy_title', server=title)}</h2>"
         "<blockquote>"
-        f"📦 <b>Stock lines:</b> <code>{len(rows):,}</code><br>"
-        f"📄 <b>Page:</b> <code>{page + 1} / {pages}</code><br>"
-        "⚡ Cheapest first · instant delivery"
+        f"{_t(user, 'buy_lines', count=f'{len(rows):,}')}<br>"
+        f"{_t(user, 'buy_page', page=page + 1, pages=pages)}<br>"
+        f"{_t(user, 'buy_note')}"
         "</blockquote>"
-        "<p>👇 <i>Tap a country to see the price and buy:</i></p>"
+        f"<p>👇 <i>{_t(user, 'buy_tap')}</i></p>"
     )
 
 
+def out_of_stock_text(user: dict | None = None, *, server1: bool = False) -> str:
+    body = _t(user, "buy_empty_body")
+    if server1:
+        body = f"{_t(user, 'srv_s1')} · {_t(user, 'buy_empty_body')}"
+    return (f"<h2>{_t(user, 'buy_empty_title')}</h2>"
+            f"<blockquote>{body}</blockquote>")
+
+
 def confirm_text(row: dict, user: dict | None = None, *, server: int = 2) -> str:
-    title = SERVER_TITLES.get(int(server), SERVER_TITLES[2])
+    title = _esc(server_title(server, user))
     return (
-        "<h2>🛒 Order Confirmation</h2>"
+        f"<h2>{_t(user, 'confirm_title')}</h2>"
         "<blockquote>"
-        f"✈️ <b>Service:</b> Telegram — {title}<br>"
-        f"🌍 <b>Country:</b> {country_flags.label(row['name'])}<br>"
-        f"🏷️ <b>Price:</b> <code>{display_money(user, row['price'])}</code><br>"
-        f"📦 <b>Stock:</b> <code>{row['qty']:,}</code>"
+        f"{_t(user, 'confirm_service', server=title)}<br>"
+        f"{_t(user, 'lbl_country')} {country_flags.label(row['name'])}<br>"
+        f"{_t(user, 'lbl_price')} <code>{display_money(user, row['price'])}</code><br>"
+        f"{_t(user, 'lbl_stock')} <code>{int(row.get('qty') or 0):,}</code>"
         "</blockquote>"
-        "<blockquote>📌 <b>Rules</b><br>"
-        "• The number is charged from your wallet balance<br>"
-        "• Keep using this number until the code arrives<br>"
-        "• Refunds are handled by the store owner</blockquote>"
-        "<p>👇 <i>Confirm to get your number:</i></p>"
+        f"<blockquote>{_t(user, 'rules_title')}<br>"
+        f"• {_t(user, 'rule_wallet')}<br>"
+        f"• {_t(user, 'rule_keep')}<br>"
+        f"• {_t(user, 'rule_refund')}</blockquote>"
+        f"<p>👇 <i>{_t(user, 'confirm_hint')}</i></p>"
+    )
+
+
+def bought_text(account: dict, row: dict, number: str, price: float, *,
+                server: int = 2) -> str:
+    """“Number purchased” card, with this clone's own server wording."""
+    title = (_t(account, "bought_title_s1") if int(server) == 1
+             else _t(account, "bought_title"))
+    return (
+        f"<h2>{title}</h2>"
+        "<blockquote>"
+        f"{_t(account, 'lbl_country')} {_esc(row.get('name') or '')}<br>"
+        f"{_t(account, 'lbl_number')} <code>+{_esc(str(number).lstrip('+'))}</code><br>"
+        f"{_t(account, 'lbl_price_paid')} <code>{display_money(account, price)}</code><br>"
+        f"{_t(account, 'lbl_balance')} "
+        f"<code>{display_money(account, account.get('balance'))}</code>"
+        "</blockquote>"
+        f"<p>👇 <i>{_t(account, 'bought_hint')}</i></p>"
+    )
+
+
+def code_text(account: dict, number: str, code: str, password: str) -> str:
+    return (
+        f"<h2>{_t(account, 'code_title')}</h2>"
+        "<blockquote>"
+        f"{_t(account, 'lbl_number')} <code>+{_esc(str(number).lstrip('+'))}</code><br>"
+        f"{_t(account, 'lbl_code')} <code>{_esc(code)}</code><br>"
+        f"{_t(account, 'lbl_2fa')} <code>{_esc(password)}</code>"
+        "</blockquote>"
     )
 
 
@@ -287,36 +359,33 @@ def account_text(account: dict, orders_count: int) -> str:
     joined = account.get("joined_at")
     joined_txt = joined.strftime("%d %b %Y") if hasattr(joined, "strftime") else "—"
     return (
-        "<h2>👤 My Account</h2>"
+        f"<h2>{_t(account, 'account_title')}</h2>"
         "<blockquote>"
-        f"🆔 <b>User ID:</b> <code>{account.get('_id')}</code><br>"
-        f"👤 <b>Username:</b> @{_esc(account.get('username') or 'N/A')}<br>"
-        f"💰 <b>Balance:</b> <code>{display_money(account, account.get('balance'))}</code><br>"
-        f"📦 <b>Orders:</b> <code>{orders_count}</code><br>"
-        f"🗓 <b>Joined:</b> <code>{joined_txt}</code>"
+        f"{_t(account, 'lbl_user_id')} <code>{account.get('_id')}</code><br>"
+        f"{_t(account, 'lbl_username')} @{_esc(account.get('username') or 'N/A')}<br>"
+        f"{_t(account, 'lbl_balance')} <code>{display_money(account, account.get('balance'))}</code><br>"
+        f"{_t(account, 'lbl_orders')} <code>{orders_count}</code><br>"
+        f"{_t(account, 'lbl_joined')} <code>{joined_txt}</code>"
         "</blockquote>"
     )
 
 
 def more_text(user: dict | None = None) -> str:
-    return (
-        "<h2>➕ Wallet, Activity &amp; Tools</h2>"
-        "<blockquote>💼 <b>Quick Access Center</b><br>"
-        "Check your balance, transfer money, redeem a gift code, browse your "
-        "history and change language or currency.</blockquote>"
-    )
+    return (f"<h2>{_t(user, 'more_title')}</h2>"
+            f"<blockquote>{_t(user, 'more_body')}</blockquote>")
 
 
 def balance_text(account: dict) -> str:
     return (
-        "<h2>💸 Wallet Balance</h2>"
+        f"<h2>{_t(account, 'balance_title')}</h2>"
         "<blockquote>"
-        f"💰 <b>Available:</b> <code>{display_money(account, account.get('balance'))}</code><br>"
-        f"🎁 <b>Referral earnings:</b> "
+        f"{_t(account, 'lbl_available')} "
+        f"<code>{display_money(account, account.get('balance'))}</code><br>"
+        f"{_t(account, 'lbl_earned')} "
         f"<code>{display_money(account, account.get('earned'))}</code><br>"
-        f"👥 <b>Referrals:</b> <code>{int(account.get('referrals') or 0)}</code>"
+        f"{_t(account, 'lbl_referrals')} <code>{int(account.get('referrals') or 0)}</code>"
         "</blockquote>"
-        "<p>👇 <i>Add money or send it to another user:</i></p>"
+        f"<p>👇 <i>{_t(account, 'balance_hint')}</i></p>"
     )
 
 
@@ -324,26 +393,32 @@ def refer_text(account: dict, bot_username: str, percent: float,
                user: dict | None = None) -> str:
     handle = (bot_username or "").lstrip("@") or "your_bot"
     link = f"https://t.me/{handle}?start=ref_{account.get('_id')}"
+    user = user or account
     return (
-        "<h2>🎁 Refer &amp; Earn</h2>"
+        f"<h2>{_t(user, 'refer_title')}</h2>"
         "<blockquote>"
-        f"💸 <b>Commission:</b> <code>{percent:g}%</code> of every recharge<br>"
-        f"👥 <b>Your referrals:</b> <code>{int(account.get('referrals') or 0)}</code><br>"
-        f"💰 <b>Earned so far:</b> "
+        f"{_t(user, 'lbl_commission')} "
+        f"<code>{_t(user, 'refer_commission', percent=f'{float(percent):g}')}</code><br>"
+        f"{_t(user, 'lbl_your_referrals')} "
+        f"<code>{int(account.get('referrals') or 0)}</code><br>"
+        f"{_t(user, 'lbl_earned_so_far')} "
         f"<code>{display_money(user, account.get('earned'))}</code>"
         "</blockquote>"
-        "<blockquote>🔗 <b>Your link:</b><br>"
+        f"<blockquote>{_t(user, 'lbl_your_link')}<br>"
         f"<code>{link}</code></blockquote>"
-        "<p>👇 <i>Share the link — commission is credited automatically:</i></p>"
+        f"<p>👇 <i>{_t(user, 'refer_hint')}</i></p>"
     )
 
 
-def refer_markup(account: dict, bot_username: str) -> InlineKeyboardMarkup:
+def refer_markup(account: dict, bot_username: str,
+                 user: dict | None = None) -> InlineKeyboardMarkup:
     handle = (bot_username or "").lstrip("@") or "your_bot"
     link = f"https://t.me/{handle}?start=ref_{account.get('_id')}"
+    user = user or account
     return InlineKeyboardMarkup(inline_keyboard=[
-        [premium_button(text="📋 Copy Invite Link", copy_text=CopyTextButton(text=link))],
-        [premium_button(text="⬅️ Back", callback_data="cl_home")],
+        [premium_button(text=_t(user, "btn_copy_invite"),
+                        copy_text=CopyTextButton(text=link))],
+        [premium_button(text=f"⬅️ {label(user, 'back')}", callback_data="cl_home")],
     ])
 
 
@@ -352,51 +427,69 @@ def settings_text(account: dict) -> str:
     code = account.get("currency") or "INR"
     symbol, cur_name = i18n.CURRENCIES.get(code, i18n.CURRENCIES["INR"])
     return (
-        "<h2>⚙️ Preferences &amp; Settings</h2>"
+        f"<h2>{_t(account, 'settings_title')}</h2>"
         "<blockquote>"
-        f"🌐 <b>Language:</b> <code>{_esc(language)}</code><br>"
-        f"💱 <b>Display Currency:</b> <code>{symbol} {_esc(cur_name)}</code>"
+        f"{_t(account, 'lbl_language')} <code>{_esc(language)}</code><br>"
+        f"{_t(account, 'lbl_currency')} <code>{symbol} {_esc(cur_name)}</code>"
         "</blockquote>"
-        "<p>👇 <i>Tap an option to change it:</i></p>"
+        f"<p>👇 <i>{_t(account, 'settings_hint')}</i></p>"
     )
 
 
 def settings_markup(account: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [premium_button(text=f"🌐 {label(account, 'language')}", callback_data="cl_language")],
-        [premium_button(text=f"💱 {label(account, 'currency')}", callback_data="cl_currency")],
+        [premium_button(text=f"🌐 {label(account, 'language')}",
+                        callback_data="cl_language")],
+        [premium_button(text=f"💱 {label(account, 'currency')}",
+                        callback_data="cl_currency")],
         [premium_button(text=f"⬅️ {label(account, 'back')}", callback_data="cl_more")],
     ])
 
 
 # ===================== recharge texts =====================
+def provider_label(user: dict | None, key: str) -> str:
+    """Localised provider name (falls back to the English spec title)."""
+    spec = PROVIDERS.get(key) or {}
+    default = str(spec.get("title") or key)
+    text = _t(user, f"pay_name_{key}")
+    return default if text == f"pay_name_{key}" else text
+
+
+def provider_tagline(user: dict | None, key: str) -> str:
+    spec = PROVIDERS.get(key) or {}
+    default = str(spec.get("tagline") or "")
+    text = _t(user, f"pay_tag_{key}")
+    return default if text == f"pay_tag_{key}" else text
+
+
 def recharge_text(cfg: dict, methods: list[str], user: dict | None = None) -> str:
     minimum = float(cfg.get("min_deposit") or DEFAULT_MIN_DEPOSIT)
     lines = []
     for key in methods:
         spec = PROVIDERS[key]
-        lines.append(f"{spec['emoji']} <b>{spec['title']}</b> — {spec['tagline']}")
+        lines.append(f"{spec['emoji']} <b>{provider_label(user, key)}</b> — "
+                     f"{_esc(provider_tagline(user, key))}")
     if not lines:
-        lines = ["⚠️ No payment method is enabled yet. Please contact support."]
+        lines = [_t(user, "recharge_none")]
     return (
-        "<h2>💳 Recharge Wallet</h2>"
+        f"<h2>{_t(user, 'recharge_title')}</h2>"
         "<blockquote>"
-        f"💰 <b>Minimum deposit:</b> <code>{display_money(user, minimum)}</code><br>"
-        f"💱 <b>Rate:</b> <code>1 USDT = ₹{i18n.USD_RATE:,.0f}</code><br>"
-        "⚡ <b>Credit:</b> automatic where possible, manual otherwise"
+        f"{_t(user, 'lbl_min_deposit')} <code>{display_money(user, minimum)}</code><br>"
+        f"{_t(user, 'lbl_rate')} <code>1 USDT = ₹{i18n.USD_RATE:,.0f}</code><br>"
+        f"{_t(user, 'lbl_credit')}"
         "</blockquote>"
         "<blockquote>" + "<br>".join(lines) + "</blockquote>"
-        "<p>👇 <i>Choose a payment method:</i></p>"
+        f"<p>👇 <i>{_t(user, 'recharge_choose')}</i></p>"
     )
 
 
-def recharge_markup(methods: list[str]) -> InlineKeyboardMarkup:
+def recharge_markup(methods: list[str], user: dict | None = None) -> InlineKeyboardMarkup:
     rows = []
     for key in methods:
         spec = PROVIDERS[key]
-        rows.append([premium_button(text=f"{spec['emoji']} {spec['title']}",
+        rows.append([premium_button(text=f"{spec['emoji']} {provider_label(user, key)}",
                                     callback_data=f"cl_pay:{key}")])
-    rows.append([premium_button(text="⬅️ Back", callback_data="cl_home")])
+    rows.append([premium_button(text=f"⬅️ {label(user, 'back')}", callback_data="cl_home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -404,61 +497,102 @@ def fampay_pay_text(cfg: dict, user: dict | None = None) -> str:
     upi = cfg.get("fampay_upi") or "—"
     payee = cfg.get("fampay_name") or "—"
     return (
-        "<h2>🏦 Pay with UPI</h2>"
+        f"<h2>{_t(user, 'pay_upi_title')}</h2>"
         "<blockquote>"
-        f"🔗 <b>UPI ID:</b> <code>{_esc(upi)}</code><br>"
-        f"👤 <b>Payee:</b> <code>{_esc(payee)}</code><br>"
-        f"💵 <b>Minimum:</b> <code>{display_money(user, 10)}</code>"
+        f"{_t(user, 'lbl_upi')} <code>{_esc(upi)}</code><br>"
+        f"{_t(user, 'lbl_payee')} <code>{_esc(payee)}</code><br>"
+        f"{_t(user, 'lbl_minimum')} <code>{display_money(user, 10)}</code>"
         "</blockquote>"
-        "<blockquote>📌 <b>How it works</b><br>"
-        "1. Scan the QR above (or pay to the UPI ID)<br>"
-        "2. Send the <b>UTR / transaction ID</b> here<br>"
-        "3. The bot verifies it and adds the exact amount instantly</blockquote>"
+        f"<blockquote>{_t(user, 'pay_upi_steps')}</blockquote>"
     )
 
 
 def upi_gateway_text(amount_inr: float, user: dict | None = None) -> str:
     return (
-        "<h2>⚡ Automatic UPI Payment</h2>"
+        f"<h2>{_t(user, 'pay_gateway_title')}</h2>"
         "<blockquote>"
-        f"💵 <b>Amount:</b> <code>{display_money(user, amount_inr)}</code><br>"
-        f"🕒 <b>Valid for:</b> <code>{60} minutes</code>"
+        f"{_t(user, 'lbl_amount')} <code>{display_money(user, amount_inr)}</code><br>"
+        f"{_t(user, 'lbl_valid')} <code>60</code>"
         "</blockquote>"
-        "<blockquote>Scan the QR / open the payment link, pay the exact amount, then "
-        "come back and tap <b>I have paid</b>.</blockquote>"
+        f"<blockquote>{_t(user, 'pay_gateway_steps')}</blockquote>"
     )
 
 
 def binance_pay_text(cfg: dict, user: dict | None = None) -> str:
     return (
-        "<h2>🟡 Pay with Binance Pay</h2>"
-        "<blockquote>"
-        "1. Send the amount with <b>Binance Pay</b><br>"
-        "2. Copy the <b>Order ID</b> from the payment receipt<br>"
-        "3. Send the Order ID here — the bot verifies and credits automatically"
+        f"<h2>{_t(user, 'pay_binance_title')}</h2>"
+        f"<blockquote>{_t(user, 'pay_binance_steps', rate=f'{i18n.USD_RATE:,.0f}')}"
         "</blockquote>"
         "<blockquote>"
-        f"💱 <b>Rate:</b> <code>1 USDT = ₹{i18n.USD_RATE:,.0f}</code><br>"
-        f"💵 <b>Minimum:</b> <code>{MIN_USDT} USDT</code>"
+        f"{_t(user, 'lbl_rate')} <code>1 USDT = ₹{i18n.USD_RATE:,.0f}</code><br>"
+        f"{_t(user, 'lbl_minimum')} <code>{MIN_USDT} USDT</code>"
         "</blockquote>"
     )
 
 
 def manual_pay_text(cfg: dict, user: dict | None = None) -> str:
     return (
-        "<h2>📝 Pay with UPI (Manual)</h2>"
+        f"<h2>{_t(user, 'pay_manual_title')}</h2>"
         "<blockquote>"
-        f"🔗 <b>UPI ID:</b> <code>{_esc(cfg.get('manual_upi_id') or '—')}</code><br>"
-        f"👤 <b>Payee:</b> <code>{_esc(cfg.get('manual_upi_name') or '—')}</code>"
+        f"{_t(user, 'lbl_upi')} <code>{_esc(cfg.get('manual_upi_id') or '—')}</code><br>"
+        f"{_t(user, 'lbl_payee')} <code>{_esc(cfg.get('manual_upi_name') or '—')}</code>"
         "</blockquote>"
-        "<blockquote>Pay first, then send <b>amount and UTR</b> here "
-        "(for example <code>500 123456789012</code>). The owner approves it.</blockquote>"
+        f"<blockquote>{_t(user, 'pay_manual_steps')}</blockquote>"
     )
 
 
-def ask_amount_markup(back_callback: str = "cl_recharge") -> InlineKeyboardMarkup:
+def invoice_text(amount: float, user: dict | None = None) -> str:
+    return (
+        f"<h2>{_t(user, 'invoice_title')}</h2>"
+        "<blockquote>"
+        f"{_t(user, 'lbl_amount')} <code>{display_money(user, amount)}</code><br>"
+        f"{_t(user, 'lbl_credit_usdt')} <code>{amount / i18n.USD_RATE:,.2f} USDT</code><br>"
+        f"{_t(user, 'lbl_coins')} USDT, BTC, ETH, TRX, LTC<br>"
+        f"{_t(user, 'lbl_valid')} <code>30</code>"
+        "</blockquote>"
+        f"<p>👇 <i>{_t(user, 'invoice_hint')}</i></p>"
+    )
+
+
+def pay_amount_text(cfg: dict, user: dict | None = None) -> str:
+    minimum = money(cfg.get("min_deposit") or DEFAULT_MIN_DEPOSIT)
+    return (
+        f"<h2>{_t(user, 'lbl_amount')}</h2>"
+        f"<blockquote>{_t(user, 'pay_amount_prompt', minimum=minimum)}</blockquote>"
+        "<blockquote>"
+        f"{_t(user, 'lbl_rate')} <code>1 USDT = ₹{i18n.USD_RATE:,.0f}</code>"
+        "</blockquote>"
+    )
+
+
+def verified_text(account: dict, amount: float) -> str:
+    return (
+        f"<h2>{_t(account, 'pay_verified_title')}</h2>"
+        f"<blockquote>{_t(account, 'pay_verified_body', amount=money(amount), balance=display_money(account, account.get('balance')))}"
+        "</blockquote>"
+    )
+
+
+def support_text(user: dict | None = None, handle: str = "") -> str:
+    return (
+        f"<h2>{_t(user, 'support_title')}</h2>"
+        "<blockquote>"
+        f"{_t(user, 'support_body')}<br>@{_esc(handle)}"
+        "</blockquote>"
+    )
+
+
+def ask_amount_markup(back_callback: str = "cl_recharge",
+                      user: dict | None = None) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
-        [premium_button(text="❌ Cancel", callback_data=back_callback)],
+        [premium_button(text=_t(user, "btn_cancel"), callback_data=back_callback)],
+    ])
+
+
+def amount_entry_markup(callback: str, user: dict | None = None) -> InlineKeyboardMarkup:
+    """One “Cancel” under an amount prompt."""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text=_t(user, "btn_cancel"), callback_data=callback)],
     ])
 
 
@@ -491,8 +625,10 @@ def admin_home_text(cfg: dict, stats: dict, *, bot_username: str = "") -> str:
         "<blockquote>"
         f"🔑 <b>Stock API key:</b> <code>{'set' if key_set else 'not set'}</code> · "
         f"💳 <b>Payment methods:</b> <code>{pay_ready}/{len(PROVIDER_ORDER)}</code><br>"
-        f"🏷 <b>Profit:</b> <code>{profit_percent(cfg):g}%</code> · "
-        f"💰 <b>Min deposit:</b> <code>{money(cfg.get('min_deposit') or DEFAULT_MIN_DEPOSIT)}</code>"
+        f"🏷 <b>Profit S1:</b> <code>{profit_percent(cfg, server=1):g}%</code> · "
+        f"<b>S2:</b> <code>{profit_percent(cfg, server=2):g}%</code><br>"
+        f"💰 <b>Min deposit:</b> "
+        f"<code>{money(cfg.get('min_deposit') or DEFAULT_MIN_DEPOSIT)}</code>"
         "</blockquote>"
         "<p>👇 <i>Everything is organised in sections — pick one:</i></p>"
     )
@@ -516,12 +652,9 @@ def admin_home_markup(cfg: dict) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def profit_percent(cfg: dict, fallback: float = 0.0) -> float:
-    value = cfg.get("markup")
-    try:
-        return float(fallback if value is None else value)
-    except (TypeError, ValueError):
-        return float(fallback or 0.0)
+def profit_percent(cfg: dict, fallback: float = 0.0, *, server: int = 2) -> float:
+    """Profit % for one server (Server 1 and Server 2 are set separately)."""
+    return effective_profit(cfg, server, fallback)
 
 
 def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
@@ -582,7 +715,10 @@ def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
         return (
             "<h2>🏷 Pricing &amp; Earnings</h2>"
             "<blockquote>"
-            f"📈 <b>Profit:</b> <code>{profit_percent(cfg):g}%</code><br>"
+            f"📈 <b>Profit · Server 1 (Main Server):</b> "
+            f"<code>{profit_percent(cfg, server=1):g}%</code><br>"
+            f"📈 <b>Profit · Server 2 (Good Quality):</b> "
+            f"<code>{profit_percent(cfg, server=2):g}%</code><br>"
             f"💰 <b>Minimum deposit:</b> "
             f"<code>{money(cfg.get('min_deposit') or DEFAULT_MIN_DEPOSIT)}</code><br>"
             f"🎁 <b>Referral commission:</b> "
@@ -600,10 +736,12 @@ def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
             f"💰 <b>Wallet money held:</b> <code>{money(stats.get('balances'))}</code>"
             "</blockquote>"
             "<blockquote>"
+            "<b>➕ Add Balance</b> — put money into a user's wallet (a manual payment, "
+            "a goodwill credit, a refund you handled yourself).<br>"
             "<b>✂️ Cut Balance</b> — take money back from a user's wallet (a charge, "
             "a mistake, a refund you handled yourself).<br>"
-            "The user is notified, the new balance is logged for you, and a wallet can "
-            "never go below zero."
+            "The user is notified, the new balance is logged for you, and a cut wallet "
+            "can never go below zero."
             "</blockquote>"
             "<p>👇 <i>Pick an action:</i></p>"
         )
@@ -671,8 +809,12 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
                                         callback_data=f"cl_adm:pay:{key}")])
     elif section == "pricing":
         rows = [
-            [premium_button(text=f"📈 Profit: {profit_percent(cfg):g}%",
-                            callback_data="cl_set:markup")],
+            [premium_button(
+                text=f"📈 Server 1 Profit: {profit_percent(cfg, server=1):g}%",
+                callback_data="cl_set:profit_s1")],
+            [premium_button(
+                text=f"📈 Server 2 Profit: {profit_percent(cfg, server=2):g}%",
+                callback_data="cl_set:profit_s2")],
             [premium_button(
                 text=f"💰 Min Deposit: {money(cfg.get('min_deposit') or DEFAULT_MIN_DEPOSIT)}",
                 callback_data="cl_set:min_deposit")],
@@ -682,6 +824,7 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
         ]
     elif section == "users":
         rows = [
+            [premium_button(text="➕ Add Balance", callback_data="cl_addbal")],
             [premium_button(text="✂️ Cut Balance", callback_data="cl_cutbal")],
         ]
     elif section == "settings":

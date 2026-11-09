@@ -49,6 +49,21 @@ class _Collection:
                     return False
                 continue
             if isinstance(value, dict):
+                # comparison operators ($gte / $gt / $lte / $lt / $ne / $in)
+                current = doc.get(key)
+                for op, expected in value.items():
+                    if op == "$gte" and not (current is not None and current >= expected):
+                        return False
+                    elif op == "$gt" and not (current is not None and current > expected):
+                        return False
+                    elif op == "$lte" and not (current is not None and current <= expected):
+                        return False
+                    elif op == "$lt" and not (current is not None and current < expected):
+                        return False
+                    elif op == "$ne" and current == expected:
+                        return False
+                    elif op == "$in" and current not in expected:
+                        return False
                 continue
             if doc.get(key) != value:
                 return False
@@ -521,7 +536,7 @@ async def main():
     except ValueError as exc:
         assert "only one" in str(exc), exc
     card = await invoke_callback("myclone", user_id=user_id)
-    assert "My Bot" in card.message.text, card.message.text
+    assert "My Clone Bot" in card.message.text, card.message.text
     assert "@user_own_bot" in card.message.text, card.message.text
     assert any("Open My Bot" == b.text for row in card.message.reply_markup.inline_keyboard
                for b in row), card.message.reply_markup
@@ -547,10 +562,22 @@ async def main():
     finally:
         clone_system.start_slot = real_start
     confirm = await invoke_callback("myclone_disconnect", user_id=user_id)
-    assert "Disconnect My Bot?" in confirm.message.text, confirm.message.text
+    assert "Disconnect My Clone Bot?" in confirm.message.text, confirm.message.text
     gone = await invoke_callback("myclone_disconnect_yes", user_id=user_id)
-    assert "Create My Bot" in [b.text for row in gone.message.reply_markup.inline_keyboard
-                               for b in row], gone.message.reply_markup
+    gone_labels = [b.text for row in gone.message.reply_markup.inline_keyboard for b in row]
+    # Clone creation is scheduled for 20 November → a fresh user sees the
+    # professional "Available Soon" card with a Notify Me button.
+    import clone as _clone_mod
+    if _clone_mod.clone_creation_open():
+        assert "Create My Bot" in gone_labels, gone_labels
+    else:
+        assert "Bot Clone" in gone.message.text, gone.message.text
+        assert "Available Soon" in gone.message.text, gone.message.text
+        assert "Notify Me" in gone_labels, gone_labels
+        assert "20 November" in gone.message.text, gone.message.text
+        notified = await invoke_callback("myclone_notify", user_id=user_id)
+        assert notified.toasts, notified.toasts
+        print("CLONE SOON CARD OK", gone_labels)
     assert clone_system.slot_config(bot_module.settings_col, 2)["token"] == "", "token kept"
     assert clone_system.owner_slot(bot_module.settings_col, user_id) is None
     print("CLONE USER STOP/START/DISCONNECT OK")
@@ -685,6 +712,11 @@ async def main():
     store_db["numbers"].insert_one({"_id": "s1-1", "number": "919700000001",
                                     "country": "S1 India", "used": False,
                                     "string_session": "fake-session", "password": None})
+    # The clone owner pays the store price from his **main store** wallet.
+    store_db["users"].update_one({"_id": ADMIN_ID}, {"$set": {"balance": 1000.0}},
+                                 upsert=True)
+    store_wallet = lambda: round(
+        float((store_db["users"].find_one({"_id": ADMIN_ID}) or {}).get("balance") or 0), 2)
     s1_menu = await clone_invoke("cl_srv:1")
     assert "Server 1 (Main Server)" in s1_menu.message.text, s1_menu.message.text
     s1_labels = [b.text for row in s1_menu.message.reply_markup.inline_keyboard for b in row]
@@ -707,8 +739,12 @@ async def main():
         assert "919700000001" in s1_buy.message.text, s1_buy.message.text
         after = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
         assert round(before - after, 2) == 110.0, (before, after)
+        # ₹100 (store price) left the owner's main store wallet, ₹10 is his profit.
+        assert round(store_wallet(), 2) == 900.0, store_wallet()
         s1_order = app.cols["orders"].find_one({"number": "919700000001"})
         assert s1_order["server"] == "s1", s1_order
+        assert round(s1_order["store_price"], 2) == 100.0, s1_order
+        assert round(s1_order["profit"], 2) == 10.0, s1_order
         assert store_db["numbers"].find_one({"_id": "s1-1"})["used"] is True
         assert store_db["countries"].find_one({"_id": "S1India"})["stock"] == 1
         s1_code = await clone_invoke("cl_code:" + str(s1_order["_id"]))
@@ -716,7 +752,26 @@ async def main():
         assert any("(1)" in text or "Server" in text for _c, text in sent_clone), sent_clone
     finally:
         clone_s1_mod.fetch_code = real_fetch
-    print("CLONE SERVER 1 BUY OK", before, after)
+    print("CLONE SERVER 1 BUY OK", before, after, "store wallet", store_wallet())
+
+    # Owner's main store wallet too low → sale fails, nobody is charged, the
+    # number stays in stock and the buyer only sees "purchase failed".
+    store_db["countries"].update_one({"_id": "S1India"}, {"$set": {"stock": 1}}, upsert=True)
+    store_db["numbers"].insert_one({"_id": "s1-2", "number": "919700000002",
+                                    "country": "S1 India", "used": False,
+                                    "string_session": "fake-session", "password": None})
+    store_db["users"].update_one({"_id": ADMIN_ID}, {"$set": {"balance": 40.0}}, upsert=True)
+    app.cols["users"].update_one({"_id": ADMIN_ID}, {"$set": {"balance": 300.0}})
+    broke = await clone_invoke("cl_s1go:S1 India")
+    assert broke.toasts, broke.toasts
+    toast = " | ".join(str(text or "") for text, _alert in broke.toasts)
+    assert "purchase failed" in toast.lower(), broke.toasts
+    assert "contact support" in toast.lower(), broke.toasts
+    assert round(float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"]), 2) == 300.0
+    assert round(store_wallet(), 2) == 40.0, store_wallet()
+    assert store_db["numbers"].find_one({"_id": "s1-2"})["used"] is False, "number wasted"
+    assert not app.cols["orders"].find_one({"number": "919700000002"}), "ghost order"
+    print("CLONE SERVER 1 OWNER BALANCE GATE OK", toast[:48])
 
     # Main bot switches Server 1 off → the clone switches off in the same second.
     bot_module.settings_col.update_one({"_id": "server_config"},
@@ -908,6 +963,135 @@ async def main():
     zero_balance = float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"])
     assert zero_balance == 0.0, zero_balance
     print("CLONE CUT BALANCE FLOOR OK", zero_balance)
+
+    # Owner panel → Users → Add Balance (the mirror of Cut Balance).
+    add_labels = [b.text for row in users_screen.message.reply_markup.inline_keyboard
+                  for b in row]
+    assert "Add Balance" in add_labels, add_labels
+    prompt = await clone_invoke("cl_addbal")
+    assert "Add Balance" in prompt.message.text, prompt.message.text
+    await clone_send_text(str(ADMIN_ID))
+    sent_clone.clear()
+    await clone_send_text("250")
+    added_balance = round(float(app.cols["users"].find_one({"_id": ADMIN_ID})["balance"]), 2)
+    assert added_balance == 250.0, added_balance
+    assert any("Balance Added" in text for _c, text in sent_clone), sent_clone
+    assert any("250" in text for _c, text in sent_clone), sent_clone
+    print("CLONE ADD BALANCE OK", added_balance)
+
+    # Two separate profit percentages: Server 1 and Server 2 never share one.
+    clone_system_mod.update_clone_settings(app.cols["settings"], profit_s1=20,
+                                          profit_s2=5)
+    assert app.markup_s1() == 20.0, app.markup_s1()
+    assert app.markup() == 5.0, app.markup()
+    s1_priced = clone_s1_mod.stock_rows(store_db, app.markup_s1())
+    assert s1_priced[0]["price"] == round(100.0 * 1.2, 2), s1_priced[0]
+    s2_priced = clone_system_mod.country_rows(fake_countries["countries"], app.markup())
+    assert s2_priced[0]["price"] == round(0.10 * 1.2 * 100 * 1.05, 2), s2_priced[0]
+    import clone_ui as clone_ui_mod
+    pricing_labels = [b.text for row in
+                      clone_ui_mod.admin_section_markup(
+                          "pricing", app.settings()).inline_keyboard for b in row]
+    assert any("Server 1 Profit" in text for text in pricing_labels), pricing_labels
+    assert any("Server 2 Profit" in text for text in pricing_labels), pricing_labels
+    pricing_text = clone_ui_mod.admin_section_text("pricing",
+                                                               app.settings(), {})
+    assert "20%" in pricing_text and "5%" in pricing_text, pricing_text
+    clone_system_mod.update_clone_settings(app.cols["settings"], profit_s1=10,
+                                          profit_s2=10)
+    print("CLONE SEPARATE PROFIT OK", "S1 20% · S2 5%")
+
+    # Country page: 20 items in 2 columns (10 left, 10 right).
+    many = [{"code": f"C{i:02d}", "name": f"Country {i}", "qty": 9,
+             "price": 10.0 + i} for i in range(45)]
+    grid = clone_system_mod.countries_markup(many, 0, {"currency": "INR"})
+    country_rows_kb = [row for row in grid.inline_keyboard
+                       if all(str(b.callback_data or "").startswith("cl_c:")
+                              for b in row)]
+    assert len(country_rows_kb) == 10, len(country_rows_kb)
+    assert all(len(row) == 2 for row in country_rows_kb), country_rows_kb
+    assert country_rows_kb[0][0].callback_data == "cl_c:C00", country_rows_kb[0]
+    assert country_rows_kb[0][1].callback_data == "cl_c:C10", country_rows_kb[0]
+    s1_grid = clone_ui_mod.countries_markup(many, 0, {"currency": "INR"},
+                                                         server=1)
+    s1_pairs = [row for row in s1_grid.inline_keyboard
+                if all(str(b.callback_data or "").startswith("cl_s1c:") for b in row)]
+    assert len(s1_pairs) == 10 and all(len(r) == 2 for r in s1_pairs), s1_pairs
+    print("CLONE COUNTRY GRID OK", len(country_rows_kb), "rows x 2")
+
+    # QR upload buttons: cl_payf opens the field, a photo is stored, and the
+    # buyer's FamPay screen sends that QR image.
+    qr_screen = await clone_invoke("cl_adm:pay:fampay")
+    qr_buttons = [b.callback_data for row in qr_screen.message.reply_markup.inline_keyboard
+                  for b in row]
+    assert "cl_payf:fampay_qr_file_id" in qr_buttons, qr_buttons
+    field_prompt = await clone_invoke("cl_payf:fampay_qr_file_id")
+    assert "QR" in field_prompt.message.text, field_prompt.message.text
+
+    async def clone_send_photo(file_id, user_id=ADMIN_ID):
+        msg = FakeMessage(chat_id=user_id, user_id=user_id, text="")
+        msg.photo = [types.SimpleNamespace(file_id=file_id)]
+        key = StorageKey(bot_id=7, chat_id=user_id, user_id=user_id)
+        state = FSMContext(storage=app.dp.storage, key=key)
+        raw_state = await app.dp.storage.get_state(key)
+        for handler in app.dp.message.handlers:
+            matched = True
+            for flt in handler.filters:
+                try:
+                    if not await flt.call(msg, raw_state=raw_state):
+                        matched = False
+                        break
+                except TypeError:
+                    try:
+                        if not await flt.call(msg):
+                            matched = False
+                            break
+                    except Exception:
+                        matched = False
+                        break
+                except Exception:
+                    matched = False
+                    break
+            if matched:
+                kwargs = {"state": state} if "state" in handler.params else {}
+                await handler.call(msg, **kwargs)
+                return msg
+        raise AssertionError("clone: no message handler for a photo")
+
+    await clone_send_photo("AgACAgUAAxkBAAIBY2NqrQR")
+    saved_cfg = clone_system_mod.clone_settings(app.cols["settings"])
+    assert saved_cfg.get("fampay_qr_file_id") == "AgACAgUAAxkBAAIBY2NqrQR", saved_cfg
+    sent_photos = []
+
+    async def _record_photo(chat_id, file_id, **kwargs):
+        sent_photos.append((chat_id, file_id))
+        return types.SimpleNamespace(message_id=2)
+
+    app.bot.send_photo = _record_photo
+    await clone_invoke("cl_recharge")
+    await clone_invoke("cl_pay:fampay")
+    assert sent_photos and sent_photos[-1][1] == "AgACAgUAAxkBAAIBY2NqrQR", sent_photos
+    print("CLONE QR UPLOAD OK", sent_photos[-1][1])
+
+    # Language never leaks: a Russian buyer sees Russian on every screen.
+    app.cols["users"].update_one({"_id": ADMIN_ID}, {"$set": {"language": "ru"}})
+    ru_checks = []
+    for callback in ("cl_home", "cl_account", "cl_more", "cl_settings", "cl_support",
+                     "cl_history", "cl_balance", "cl_refer"):
+        view = await clone_invoke(callback)
+        ru_checks.append((callback, view.message.text))
+    for callback, text in ru_checks:
+        assert any("\u0400" <= ch <= "\u04FF" for ch in text), (callback, text)
+        for english in ("Balance:", "My Account", "Settings", "History", "Refer &"):
+            assert english not in text, (callback, english, text)
+    ru_buy = await clone_invoke("cl_buy")
+    assert "\u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435" in ru_buy.message.text, \
+        ru_buy.message.text
+    ru_labels = [b.text for row in ru_buy.message.reply_markup.inline_keyboard for b in row]
+    assert "\u0421\u0435\u0440\u0432\u0435\u0440 1 (\u041e\u0441\u043d\u043e\u0432\u043d\u043e\u0439)" in ru_labels, \
+        ru_labels
+    app.cols["users"].update_one({"_id": ADMIN_ID}, {"$set": {"language": "en"}})
+    print("CLONE I18N NO LEAK OK", [c for c, _t in ru_checks])
 
 
     # Each clone keeps its own data: another owner must not see slot 1's users.
