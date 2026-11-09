@@ -136,42 +136,48 @@ def currency_markup(current: str | None, *, back: bool = True) -> InlineKeyboard
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def countries_markup(rows: list[dict], page: int, user: dict | None = None) -> InlineKeyboardMarkup:
+def countries_markup(rows: list[dict], page: int, user: dict | None = None,
+                     *, server: int = 2) -> InlineKeyboardMarkup:
+    """Country grid. ``server=1`` uses the Server 1 callback namespace."""
+    pick, pager = ("cl_s1c", "cl_s1p") if int(server) == 1 else ("cl_c", "cl_cp")
     kb_rows: list[list[InlineKeyboardButton]] = []
     start = page * COUNTRY_PAGE
     for row in rows[start:start + COUNTRY_PAGE]:
         flag = country_flags.label(row["name"])
         kb_rows.append([premium_button(
             text=f"{flag} — {display_money(user, row['price'])}",
-            callback_data=f"cl_c:{row['code']}",
+            callback_data=f"{pick}:{row['code']}",
         )])
     pages = max(1, (len(rows) + COUNTRY_PAGE - 1) // COUNTRY_PAGE)
     if pages > 1:
         nav: list[InlineKeyboardButton] = []
         if page > 0:
-            nav.append(premium_button(text="‹", callback_data=f"cl_cp:{page - 1}",
+            nav.append(premium_button(text="‹", callback_data=f"{pager}:{page - 1}",
                                       icon_custom_emoji_id=PREV_ARROW_EMOJI_ID))
         for idx in range(pages):
             if pages > 6 and abs(idx - page) > 2 and idx not in (0, pages - 1):
                 continue
             nav.append(premium_button(
                 text=f"• {idx + 1} •" if idx == page else str(idx + 1),
-                callback_data=f"cl_cp:{idx}",
+                callback_data=f"{pager}:{idx}",
             ))
         if page < pages - 1:
-            nav.append(premium_button(text="›", callback_data=f"cl_cp:{page + 1}",
+            nav.append(premium_button(text="›", callback_data=f"{pager}:{page + 1}",
                                       icon_custom_emoji_id=NEXT_ARROW_EMOJI_ID))
         kb_rows.append(nav)
-    kb_rows.append([premium_button(text=f"⬅️ {label(user, 'back')}", callback_data="cl_home")])
+    back = "cl_buy" if int(server) == 1 else "cl_home"
+    kb_rows.append([premium_button(text=f"⬅️ {label(user, 'back')}", callback_data=back)])
     return InlineKeyboardMarkup(inline_keyboard=kb_rows)
 
 
-def confirm_markup(code: str, price: float, enough: bool, user: dict | None = None):
+def confirm_markup(code: str, price: float, enough: bool, user: dict | None = None,
+                   *, server: int = 2):
+    buy = "cl_s1go" if int(server) == 1 else "cl_go"
     return InlineKeyboardMarkup(inline_keyboard=[
         [premium_button(
             text=(f"✅ Buy Now — {display_money(user, price)}" if enough
                   else "💳 Recharge First"),
-            callback_data=f"cl_go:{code}" if enough else "cl_recharge",
+            callback_data=f"{buy}:{code}" if enough else "cl_recharge",
         )],
         [premium_button(text="⬅️ Back", callback_data="cl_buy")],
     ])
@@ -192,10 +198,64 @@ def dashboard_text(user: dict, bot_name: str, *, account: dict | None = None) ->
     )
 
 
-def buy_text(rows: list[dict], page: int, user: dict | None = None) -> str:
-    pages = max(1, (len(rows) + COUNTRY_PAGE - 1) // COUNTRY_PAGE)
+SERVER_TITLES = {
+    1: "Server 1 (Main Server)",
+    2: "Server 2 (Good Quality)",
+}
+
+
+def servers_text(s1_active: bool, user: dict | None = None) -> str:
+    """Server picker: Server 1 (store stock) · Server 2 (stock API)."""
+    s1 = ("🟢 <code>ACTIVE</code>" if s1_active else "🛠 <code>MAINTENANCE</code>")
     return (
-        "<h2>🌍 Telegram — Choose Country</h2>"
+        "<h2>✈️ Buy Telegram Account</h2>"
+        "<blockquote>"
+        f"💰 <b>Balance:</b> <code>{display_money(user, (user or {}).get('balance'))}</code>"
+        "</blockquote>"
+        "<blockquote>"
+        f"✈️ <b>Server 1 (Main Server):</b> {s1}<br>"
+        "📦 Store accounts · instant login code<br>"
+        "✈️ <b>Server 2 (Good Quality):</b> 🟢 <code>ACTIVE</code><br>"
+        "⚡ Live numbers from the stock API"
+        "</blockquote>"
+        "<p>👇 <i>Pick a server:</i></p>"
+    )
+
+
+def servers_markup(s1_active: bool) -> InlineKeyboardMarkup:
+    rows = []
+    if s1_active:
+        rows.append([premium_button(text="✈️ Server 1 (Main Server)",
+                                    callback_data="cl_srv:1",
+                                    icon_custom_emoji_id=TELEGRAM_EMOJI_ID)])
+    else:
+        rows.append([premium_button(text="🛠 Server 1 (Main Server) — OFF",
+                                    callback_data="cl_srv_off:1")])
+    rows.append([premium_button(text="✈️ Server 2 (Good Quality)",
+                                callback_data="cl_srv:2",
+                                icon_custom_emoji_id=TELEGRAM_EMOJI_ID)])
+    rows.append([premium_button(text="⬅️ Menu", callback_data="cl_home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def server_off_text(server: int = 1) -> str:
+    title = SERVER_TITLES.get(int(server), SERVER_TITLES[1])
+    return (
+        f"<h2>🛠 {title} — Maintenance</h2>"
+        "<blockquote>"
+        "This server is temporarily disabled by the store admin.<br>"
+        "Your wallet balance and orders are <b>100% safe</b>."
+        "</blockquote>"
+        "<p>👇 <i>Pick another server:</i></p>"
+    )
+
+
+def buy_text(rows: list[dict], page: int, user: dict | None = None,
+             *, server: int = 2) -> str:
+    pages = max(1, (len(rows) + COUNTRY_PAGE - 1) // COUNTRY_PAGE)
+    title = SERVER_TITLES.get(int(server), SERVER_TITLES[2])
+    return (
+        f"<h2>🌍 Telegram — {title}</h2>"
         "<blockquote>"
         f"📦 <b>Stock lines:</b> <code>{len(rows):,}</code><br>"
         f"📄 <b>Page:</b> <code>{page + 1} / {pages}</code><br>"
@@ -205,11 +265,12 @@ def buy_text(rows: list[dict], page: int, user: dict | None = None) -> str:
     )
 
 
-def confirm_text(row: dict, user: dict | None = None) -> str:
+def confirm_text(row: dict, user: dict | None = None, *, server: int = 2) -> str:
+    title = SERVER_TITLES.get(int(server), SERVER_TITLES[2])
     return (
         "<h2>🛒 Order Confirmation</h2>"
         "<blockquote>"
-        "✈️ <b>Service:</b> Telegram<br>"
+        f"✈️ <b>Service:</b> Telegram — {title}<br>"
         f"🌍 <b>Country:</b> {country_flags.label(row['name'])}<br>"
         f"🏷️ <b>Price:</b> <code>{display_money(user, row['price'])}</code><br>"
         f"📦 <b>Stock:</b> <code>{row['qty']:,}</code>"
@@ -407,6 +468,7 @@ ADMIN_SECTIONS = {
     "api": ("🔑 API &amp; Stock", "Main bot API key + endpoint"),
     "payments": ("💳 Payments", "Your own gateways"),
     "pricing": ("🏷 Pricing", "Profit, minimum deposit, referral"),
+    "users": ("👥 Users", "Wallet control — cut balance"),
     "settings": ("⚙️ Settings", "Maintenance & test log"),
     "stats": ("📊 Statistics", "Users, orders, sales"),
 }
@@ -444,8 +506,9 @@ def admin_home_markup(cfg: dict) -> InlineKeyboardMarkup:
         [premium_button(text="💳 Payments", callback_data="cl_adm:payments",
                         icon_custom_emoji_id=UPI_EMOJI_ID),
          premium_button(text="🏷 Pricing", callback_data="cl_adm:pricing")],
-        [premium_button(text="⚙️ Settings", callback_data="cl_adm:settings"),
+        [premium_button(text="👥 Users", callback_data="cl_adm:users"),
          premium_button(text="📊 Statistics", callback_data="cl_adm:stats")],
+        [premium_button(text="⚙️ Settings", callback_data="cl_adm:settings")],
         [premium_button(text="📢 Send Test Log", callback_data="cl_adm:test")],
         [premium_button(text="🔄 Refresh", callback_data="cl_admin"),
          premium_button(text="⬅️ Menu", callback_data="cl_home")],
@@ -529,6 +592,21 @@ def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
             "earns you that percentage.</blockquote>"
             "<p>👇 <i>Tap a value to change it:</i></p>"
         )
+    if section == "users":
+        return (
+            "<h2>👥 Users &amp; Wallet</h2>"
+            "<blockquote>"
+            f"👥 <b>Users:</b> <code>{stats.get('users', 0):,}</code><br>"
+            f"💰 <b>Wallet money held:</b> <code>{money(stats.get('balances'))}</code>"
+            "</blockquote>"
+            "<blockquote>"
+            "<b>✂️ Cut Balance</b> — take money back from a user's wallet (a charge, "
+            "a mistake, a refund you handled yourself).<br>"
+            "The user is notified, the new balance is logged for you, and a wallet can "
+            "never go below zero."
+            "</blockquote>"
+            "<p>👇 <i>Pick an action:</i></p>"
+        )
     if section == "settings":
         return (
             "<h2>⚙️ Settings</h2>"
@@ -601,6 +679,10 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
             [premium_button(
                 text=f"🎁 Referral: {float(cfg.get('referral_percent') or DEFAULT_REFERRAL_PERCENT):g}%",
                 callback_data="cl_set:referral_percent")],
+        ]
+    elif section == "users":
+        rows = [
+            [premium_button(text="✂️ Cut Balance", callback_data="cl_cutbal")],
         ]
     elif section == "settings":
         rows = [

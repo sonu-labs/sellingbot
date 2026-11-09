@@ -502,12 +502,18 @@ def migrate_slot_data(db, settings_col, n) -> bool:
 def clone_stats(db, n: int, owner_id=None) -> dict:
     """Live totals for one clone: users, orders, sales, recharges, codes."""
     stats = {"users": 0, "orders": 0, "sales": 0.0, "deposits": 0.0, "codes": 0,
-             "pending_deposits": 0}
+             "pending_deposits": 0, "balances": 0.0}
     if db is None or n is None:
         return stats
     try:
         cols = clone_collections(db, n, owner_id)
-        stats["users"] = len(list(cols["users"].find({})))
+        users = list(cols["users"].find({}))
+        stats["users"] = len(users)
+        for doc in users:
+            try:
+                stats["balances"] += float(doc.get("balance") or 0)
+            except (TypeError, ValueError):
+                pass
         for doc in cols["orders"].find({}):
             stats["orders"] += 1
             try:
@@ -529,6 +535,7 @@ def clone_stats(db, n: int, owner_id=None) -> dict:
         stats["error"] = str(exc)[:120]
     stats["sales"] = round(stats["sales"], 2)
     stats["deposits"] = round(stats["deposits"], 2)
+    stats["balances"] = round(stats["balances"], 2)
     return stats
 
 
@@ -647,6 +654,33 @@ def credit_balance(col, user_id: int, amount: float) -> float:
     new_balance = round(float(doc.get("balance", 0.0)) + float(amount), 2)
     col.update_one({"_id": user_id}, {"$set": {"balance": new_balance}}, upsert=True)
     return new_balance
+
+
+def cut_balance(col, user_id: int, amount: float) -> tuple[float, float]:
+    """Owner-side deduction — never leaves a user below zero.
+
+    Returns ``(cut, remaining)``. Raises ``ValueError`` for a bad amount or an
+    unknown user, so the panel can show the owner exactly what went wrong.
+    """
+    try:
+        amount = round(float(amount), 2)
+    except (TypeError, ValueError):
+        raise ValueError("Send a valid amount.")
+    if amount <= 0:
+        raise ValueError("Amount must be greater than zero.")
+    uid = _as_user_id(user_id)
+    if uid is None:
+        raise ValueError("Send a numeric Telegram user ID.")
+    doc = col.find_one({"_id": uid})
+    if not doc:
+        raise ValueError("No user with this ID has started the bot.")
+    balance = round(float(doc.get("balance") or 0), 2)
+    if balance <= 0:
+        raise ValueError("This user has no balance to cut.")
+    cut = round(min(balance, amount), 2)
+    if not debit_balance(col, uid, cut):
+        raise ValueError("The balance changed — please try again.")
+    return cut, round(balance - cut, 2)
 
 
 def debit_balance(col, user_id: int, amount: float) -> bool:
