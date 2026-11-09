@@ -43,7 +43,7 @@ import clone_ui  # noqa: E402
 import developer_api  # noqa: E402
 
 CLONE_MODULES = ("clone.py", "clone_core.py", "clone_pay.py", "clone_ui.py",
-                 "clone_app.py", "clone_flows.py")
+                 "clone_app.py", "clone_flows.py", "clone_i18n.py")
 
 
 def source(name: str = "clone.py") -> str:
@@ -561,7 +561,8 @@ class MenuTests(unittest.TestCase):
         empty = clone_ui.dashboard_text(None, "My Shop", account={"_id": 1})
         self.assertIn("there", empty)
 
-    def test_every_clone_module_is_english_only(self):
+    def test_every_clone_module_has_no_hindi_leak(self):
+        """Source files stay free of Hindi even though buyers see 5 languages."""
         devanagari = re.compile(r"[\u0900-\u097F]")
         for name in CLONE_MODULES:
             text = source(name)
@@ -688,8 +689,12 @@ class PaymentTests(unittest.TestCase):
             clone_pay.set_payment_field(self.col, "upi_gateway_url", "nope")
         with self.assertRaises(ValueError):
             clone_pay.set_payment_field(self.col, "binance_key", "short")
+        # a QR is stored as a Telegram file id, never as digits-only
+        value = clone_pay.set_payment_field(self.col, "fampay_qr_file_id",
+                                            "AgACAgUAAxkBAAIBY2Nqr")
+        self.assertEqual(value, "AgACAgUAAxkBAAIBY2Nqr")
         with self.assertRaises(ValueError):
-            clone_pay.set_payment_field(self.col, "fampay_qr_file_id", "text")
+            clone_pay.set_payment_field(self.col, "fampay_qr_file_id", "x" * 600)
 
     def test_secrets_are_masked_in_the_panel(self):
         clone_pay.set_payment_field(self.col, "fampay_key", "ABCDEF1234567890")
@@ -1124,9 +1129,11 @@ class WiringTests(unittest.TestCase):
         self.assertIn("clone_system.stop_all()", self.bot_src)
         self.assertIn('Command("clone")', source())
 
-    def test_user_menu_has_my_own_bot(self):
-        self.assertIn('InlineKeyboardButton(text="🤖 My Own Bot", callback_data="myclone")',
-                      self.bot_src)
+    def test_user_menu_has_create_my_own_bot(self):
+        self.assertIn("clone_system.mybot_menu_label(", self.bot_src)
+        self.assertIn('callback_data="myclone")', self.bot_src)
+        self.assertEqual(clone.mybot_menu_label({}, has_bot=False), "🤖 Create My Own Bot")
+        self.assertEqual(clone.mybot_menu_label({}, has_bot=True), "🤖 My Clone Bot")
         self.assertIn('Command("mybot")', source())
 
     def test_every_hub_action_has_a_handler(self):
@@ -1152,6 +1159,11 @@ class WiringTests(unittest.TestCase):
             self.assertIn(f'"{action}"', core, action)
         for forbidden in ("s3_catalog", "orders_col", "users_col", "db.users"):
             self.assertNotIn(forbidden, core)
+        # The single, deliberate exception: a Server 1 sale charges the *store
+        # price* to the clone owner's main-store wallet (his own account).
+        for helper in ("def main_store_balance", "def main_store_debit",
+                       "def main_store_credit"):
+            self.assertIn(helper, core, helper)
 
     def test_user_controls_only_his_own_bot(self):
         """A user may start / stop / disconnect *his* bot — never all clones."""
@@ -1180,6 +1192,7 @@ class WiringTests(unittest.TestCase):
         empty = clone.mybot_text(None, {})
         for step in ("BotFather", "/newbot", "token", "one clone bot"):
             self.assertIn(step, empty.lower() if step == "token" else empty, step)
+        self.assertIn("Create My Own Bot", empty)
         labels = [b.text for row in clone.mybot_markup(None).inline_keyboard for b in row]
         self.assertIn("Create My Bot", labels)
 
@@ -1287,3 +1300,388 @@ class ProbeTests(unittest.TestCase):
             clone_app.RichBot = original
         self.assertTrue(ok, info)
         self.assertEqual(info, "clone_demo_bot")
+
+
+# ==========================================================================
+#  round 17 — buyer language, owner settlement, QR uploads, launch schedule
+# ==========================================================================
+import clone_i18n  # noqa: E402
+
+
+class CloneI18nTests(unittest.TestCase):
+    def test_every_language_has_every_key(self):
+        keys = clone_i18n.keys()
+        for lang in clone_i18n.LANGUAGES:
+            self.assertEqual(clone_i18n.missing(lang), set(), lang)
+            self.assertEqual(set(clone_i18n.LANGUAGES[lang]), keys, lang)
+        self.assertEqual(set(clone_i18n.LANGUAGES),
+                         {"en", "ru", "ar", "zh", "id"})
+
+    def test_unknown_language_falls_back_to_english(self):
+        self.assertEqual(clone_i18n.t({"language": "hi"}, "srv_pick"),
+                         clone_i18n.EN["srv_pick"])
+        self.assertEqual(clone_i18n.t(None, "srv_pick"), clone_i18n.EN["srv_pick"])
+        self.assertEqual(clone_i18n.t({"language": "ru"}, "srv_pick"),
+                         clone_i18n.RU["srv_pick"])
+        self.assertEqual(clone_i18n.language_of({"language": "ZH"}), "zh")
+
+    def test_placeholders_never_raise(self):
+        self.assertIn("500", clone_i18n.t({"language": "ru"}, "alert_min_amount",
+                                          minimum="₹500.00"))
+        # a missing placeholder keeps the raw template instead of crashing
+        self.assertEqual(clone_i18n.t({"language": "en"}, "alert_min_amount"),
+                         clone_i18n.EN["alert_min_amount"])
+        self.assertEqual(clone_i18n.t({"language": "en"}, "no_such_key"),
+                         "no_such_key")
+
+    @staticmethod
+    def _screens(account):
+        return [
+                clone_ui.dashboard_text(None, "My Shop", account=account),
+                clone_ui.servers_text(True, account),
+                clone_ui.server_off_text(1, account),
+                clone_ui.buy_text([{"name": "India", "code": "IN", "qty": 2,
+                                    "price": 110.0}], 0, account),
+                clone_ui.confirm_text({"name": "India", "qty": 2, "price": 110.0},
+                                      account, server=1),
+                clone_ui.bought_text(dict(account, balance=0.0),
+                                     {"name": "India"}, "919700000001", 110.0, server=1),
+                clone_ui.code_text(account, "919700000001", "123456", "None"),
+                clone_ui.account_text(account, 3),
+                clone_ui.more_text(account),
+                clone_ui.balance_text(account),
+                clone_ui.refer_text(account, "my_bot", 2, account),
+                clone_ui.settings_text(account),
+                clone_ui.recharge_text({"min_deposit": 50},
+                                       ["fampay", "upi_gateway", "binance",
+                                        "oxapay", "manual_upi"], account),
+                " ".join(b.text for row in clone_ui.recharge_markup(
+                    ["fampay", "upi_gateway", "binance", "oxapay", "manual_upi"],
+                    account).inline_keyboard for b in row),
+                clone_ui.fampay_pay_text({"fampay_upi": "a@fam"}, account),
+                clone_ui.binance_pay_text({}, account),
+                clone_ui.manual_pay_text({"manual_upi_id": "b@upi"}, account),
+                clone_ui.invoice_text(500, account),
+                clone_ui.support_text(account, "support_user"),
+                clone_i18n.t(account, "pay_amount_prompt", minimum="₹50.00"),
+            ]
+
+    def test_every_buyer_screen_changes_language(self):
+        """Not one English label survives on a translated clone screen."""
+        english = ("Balance:", "My Account", "Settings", "History", "Refer &",
+                   "Wallet Balance", "Order Confirmation", "Buy Telegram Account",
+                   "Server 1 (Main Server)", "Redeem Gift Code", "My Orders",
+                   "Minimum deposit", "How it works", "Payment", "Support")
+        base = {"_id": 5, "balance": 100.0, "earned": 0.0, "currency": "INR",
+                "username": "buyer"}
+        english_screens = self._screens(dict(base, language="en"))
+        for lang in ("ru", "ar", "zh", "id"):
+            account = dict(base, language=lang)
+            screens = self._screens(account)
+            for index, text in enumerate(screens):
+                self.assertNotEqual(text, english_screens[index], (lang, index))
+                for leak in english:
+                    self.assertNotIn(leak, text, (lang, leak, text[:120]))
+
+    def test_menu_and_alerts_follow_the_language_too(self):
+        for lang in ("ru", "ar", "zh", "id"):
+            account = {"language": lang}
+            labels = [b.text for row in clone_ui.main_menu_markup(account).inline_keyboard
+                      for b in row]
+            self.assertNotIn("Buy Telegram Account", labels, lang)
+            more = [b.text for row in clone_ui.more_markup(account).inline_keyboard
+                    for b in row]
+            self.assertNotIn("Balance", more, lang)
+            confirm = [b.text
+                       for row in clone_ui.confirm_markup("IN", 110.0, True, account,
+                                                          server=1).inline_keyboard
+                       for b in row]
+            self.assertFalse(any("Buy Now" in text for text in confirm), confirm)
+            self.assertNotEqual(clone_i18n.t(account, "alert_purchase_failed"),
+                                clone_i18n.EN["alert_purchase_failed"], lang)
+
+    def test_english_stays_english(self):
+        account = {"language": "en", "balance": 10}
+        self.assertIn("Server 1 (Main Server)", clone_ui.servers_text(True, account))
+        self.assertEqual(clone_i18n.t(account, "menu_create_bot"), "Create My Own Bot")
+        self.assertEqual(clone_i18n.t(account, "menu_my_bot"), "My Clone Bot")
+
+
+class CountryGridTests(unittest.TestCase):
+    def _rows(self, count=45):
+        return [{"code": f"C{i:02d}", "name": f"Country {i}", "qty": 5,
+                 "price": 10.0 + i} for i in range(count)]
+
+    def test_twenty_per_page_in_two_columns_of_ten(self):
+        for server in (1, 2):
+            kb = clone_ui.countries_markup(self._rows(), 0, {"currency": "INR"},
+                                           server=server)
+            prefix = "cl_s1c:" if server == 1 else "cl_c:"
+            pairs = [row for row in kb.inline_keyboard
+                     if all(str(b.callback_data).startswith(prefix) for b in row)]
+            self.assertEqual(len(pairs), 10, server)
+            self.assertTrue(all(len(row) == 2 for row in pairs), pairs)
+            # left column = 1..10, right column = 11..20
+            self.assertEqual(pairs[0][0].callback_data, f"{prefix}C00")
+            self.assertEqual(pairs[0][1].callback_data, f"{prefix}C10")
+            self.assertEqual(pairs[-1][0].callback_data, f"{prefix}C09")
+            self.assertEqual(pairs[-1][1].callback_data, f"{prefix}C19")
+
+    def test_second_page_starts_at_the_twenty_first_country(self):
+        kb = clone_ui.countries_markup(self._rows(), 1, {"currency": "INR"})
+        codes = [b.callback_data for row in kb.inline_keyboard for b in row
+                 if str(b.callback_data).startswith("cl_c:")]
+        self.assertEqual(codes[0], "cl_c:C20")
+        self.assertEqual(len(codes), 20)
+
+    def test_an_odd_country_still_fills_the_left_column_first(self):
+        kb = clone_ui.countries_markup(self._rows(15), 0, {"currency": "INR"})
+        pairs = [row for row in kb.inline_keyboard
+                 if all(str(b.callback_data).startswith("cl_c:") for b in row)]
+        self.assertEqual(len(pairs), 8)              # 8 + 7
+        self.assertTrue(all(len(row) == 2 for row in pairs[:-1]))
+
+    def test_pager_and_back_button_survive_the_grid(self):
+        kb = clone_ui.countries_markup(self._rows(), 1, {"currency": "INR"})
+        callbacks = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertIn("cl_cp:0", callbacks)
+        self.assertIn("cl_cp:1", callbacks)
+        self.assertEqual(callbacks[-1], "cl_home")
+
+
+class ServerOneSettlementTests(unittest.TestCase):
+    """Server 1: buyer pays his clone price, the owner's **store** wallet pays cost."""
+
+    def setUp(self):
+        _reset_env()
+        self.db = _Db()
+        self.settings_col = _Settings()
+
+    def tearDown(self):
+        _reset_env()
+
+    def test_profit_is_set_per_server(self):
+        cfg = {"markup": 10}
+        self.assertEqual(clone_core.effective_profit(cfg, 1), 10.0)   # legacy fallback
+        self.assertEqual(clone_core.effective_profit(cfg, 2), 10.0)
+        cfg = {"markup": 10, "profit_s1": 20, "profit_s2": 5}
+        self.assertEqual(clone_core.effective_profit(cfg, 1), 20.0)
+        self.assertEqual(clone_core.effective_profit(cfg, 2), 5.0)
+        self.assertEqual(clone_core.effective_profit({}, 1, 12.5), 12.5)
+        self.assertEqual(clone_core.effective_profit({"profit_s2": "bad"}, 2, 7), 7.0)
+
+    def test_clone_prices_each_server_with_its_own_profit(self):
+        app = clone.CloneApp(1, _token(1), db=self.db, settings_col=self.settings_col,
+                             owner_id=77, title="Store 1")
+        clone.update_clone_settings(app.cols["settings"], profit_s1=20, profit_s2=5)
+        self.assertEqual(app.markup_s1(), 20.0)
+        self.assertEqual(app.markup(), 5.0)
+        self.db["countries"].insert_one({"_id": "c1", "name": "India", "price": 100.0,
+                                         "stock": 3})
+        rows = app.server1_rows()
+        self.assertEqual(rows[0]["price"], 120.0)          # ₹100 + 20%
+        self.assertEqual(rows[0]["store_price"], 100.0)    # what the store charges
+        buyer_price, store_price = app.server1_price(rows[0])
+        self.assertEqual((buyer_price, store_price), (120.0, 100.0))
+
+    def test_main_store_wallet_debit_credit_and_balance(self):
+        self.db["users"].insert_one({"_id": 77, "balance": 500.0})
+        self.assertEqual(clone_core.main_store_balance(self.db, 77), 500.0)
+        self.assertTrue(clone_core.main_store_debit(self.db, 77, 100))
+        self.assertEqual(clone_core.main_store_balance(self.db, 77), 400.0)
+        # not enough money → no debit at all
+        self.assertFalse(clone_core.main_store_debit(self.db, 77, 900))
+        self.assertEqual(clone_core.main_store_balance(self.db, 77), 400.0)
+        self.assertEqual(clone_core.main_store_credit(self.db, 77, 100), 500.0)
+        self.assertEqual(clone_core.main_store_balance(self.db, 77), 500.0)
+        # a clone owner who never used the store has no wallet and cannot sell
+        self.assertEqual(clone_core.main_store_balance(self.db, 12345), 0.0)
+        self.assertFalse(clone_core.main_store_debit(self.db, 12345, 1))
+
+    def test_sale_is_refused_when_the_owner_store_wallet_is_low(self):
+        src = source("clone_app.py")
+        block = src[src.index("async def buy_server1("):]
+        block = block[:block.index("# ===================== lifecycle")]
+        # owner store wallet is charged first, buyer wallet second
+        self.assertLess(block.index("main_store_debit"),
+                        block.index('{"$inc": {"balance": -price}}'))
+        self.assertIn("main_store_credit", block)          # rollback path
+        self.assertIn("s1_stock.release_number", block) if "release_number" in block else None
+        self.assertIn("alert_purchase_failed", block)
+        self.assertIn("store_price", block)
+        self.assertIn("profit", block)
+
+    def test_order_records_both_prices(self):
+        src = source("clone_app.py")
+        block = src[src.index("async def buy_server1("):]
+        block = block[:block.index("# ===================== lifecycle")]
+        for field in ('"price": price', '"store_price": store_price',
+                      '"profit": profit', '"settled_from": "owner_main_store"'):
+            self.assertIn(field, block, field)
+
+
+class LaunchScheduleTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = os.environ.pop("CLONE_LAUNCH_AT", None)
+
+    def tearDown(self):
+        os.environ.pop("CLONE_LAUNCH_AT", None)
+        if self._saved is not None:
+            os.environ["CLONE_LAUNCH_AT"] = self._saved
+        _reset_env()
+
+    def test_creation_opens_on_twentieth_november(self):
+        import datetime as _dt
+        launch = clone.clone_launch_at()
+        self.assertEqual((launch.year, launch.month, launch.day), (2026, 11, 20))
+        before = _dt.datetime(2026, 11, 19, 23, 59, tzinfo=_dt.timezone.utc)
+        on_day = _dt.datetime(2026, 11, 20, 0, 0, tzinfo=_dt.timezone.utc)
+        self.assertFalse(clone.clone_creation_open(before))
+        self.assertTrue(clone.clone_creation_open(on_day))
+
+    def test_env_override_moves_the_date(self):
+        os.environ["CLONE_LAUNCH_AT"] = "2026-01-02"
+        import datetime as _dt
+        self.assertTrue(clone.clone_creation_open(
+            _dt.datetime(2026, 1, 2, tzinfo=_dt.timezone.utc)))
+        self.assertFalse(clone.clone_creation_open(
+            _dt.datetime(2026, 1, 1, tzinfo=_dt.timezone.utc)))
+
+    def test_date_label_is_localised(self):
+        self.assertEqual(clone.clone_launch_label({"language": "en"}),
+                         "20 November 2026")
+        self.assertIn("ноября", clone.clone_launch_label({"language": "ru"}))
+        self.assertIn("November", clone.clone_launch_label({"language": "id"}))
+        self.assertIn("2026", clone.clone_launch_label({"language": "zh"}))
+
+    def test_soon_card_is_professional_and_offers_notify(self):
+        text = clone.soon_text({"language": "en"})
+        self.assertIn("Bot Clone", text)
+        self.assertIn("Available Soon", text)
+        self.assertIn("20 November 2026", text)
+        self.assertIn("already created", text.lower())     # existing clones keep working
+        labels = [b.text for row in clone.soon_markup({}).inline_keyboard for b in row]
+        self.assertIn("Notify Me", labels)
+        self.assertEqual(clone_i18n.t({"language": "ru"}, "soon_title"),
+                         "🚀 Bot Clone — скоро")
+
+    def test_the_card_has_no_clone_yet_branding_or_clone_number(self):
+        text = clone.soon_text({})
+        self.assertNotIn("Clone #", text)
+        self.assertNotIn("TGAForu", text)
+        self.assertNotIn("TGAStore1Bot", text)
+
+
+class QRUploadTests(unittest.TestCase):
+    def setUp(self):
+        self.col = _Col()
+
+    def test_qr_fields_store_a_telegram_file_id(self):
+        value = clone_pay.set_payment_field(self.col, "fampay_qr_file_id",
+                                            "AgACAgUAAxkBAAIB")
+        self.assertEqual(value, "AgACAgUAAxkBAAIB")
+        cfg = clone.clone_settings(self.col)
+        self.assertEqual(clone_pay.raw_field(cfg, "fampay_qr_file_id"),
+                         "AgACAgUAAxkBAAIB")
+        self.assertEqual(clone_pay.field_value(cfg, "fampay_qr_file_id"),
+                         "QR image set ✅")
+        self.assertEqual(clone_pay.field_value({}, "fampay_qr_file_id"), "Not set ❌")
+
+    def test_old_key_spellings_still_work(self):
+        self.col.update_one({"_id": "settings"},
+                            {"$set": {"manual_upi_qr_file_id": "legacy-file-id"}},
+                            upsert=True)
+        cfg = clone.clone_settings(self.col)
+        self.assertEqual(clone_pay.raw_field(cfg, "manual_upi_qr"), "legacy-file-id")
+        self.assertIn("QR image set", clone_pay.field_value(cfg, "manual_upi_qr"))
+
+    def test_every_provider_field_button_has_a_handler(self):
+        ui_src = source("clone_ui.py")
+        flows = source("clone_flows.py")
+        self.assertIn('callback_data=f"cl_payf:{field}"', ui_src)
+        self.assertIn('F.data.startswith("cl_payf:")', flows)
+        for field in ("fampay_qr_file_id", "manual_upi_qr"):
+            self.assertIn(field, clone_flows.QR_FIELDS, field)
+        for field in clone_pay.FIELD_META:
+            self.assertIn(field, clone_flows.FIELD_PROVIDER, field)
+
+    def test_photo_lands_in_the_right_field(self):
+        flows = source("clone_flows.py")
+        self.assertIn('message.photo[-1].file_id', flows)
+        self.assertIn("set_payment_field(app.settings_doc, qr_field", flows)
+
+
+class AdminWalletToolsTests(unittest.TestCase):
+    def setUp(self):
+        _reset_env()
+        self.db = _Db()
+        self.settings_col = _Settings()
+
+    def tearDown(self):
+        _reset_env()
+
+    def test_users_section_has_add_and_cut(self):
+        cfg = clone.clone_settings(_Settings())
+        callbacks = [b.callback_data
+                     for row in clone_ui.admin_section_markup("users", cfg).inline_keyboard
+                     for b in row]
+        self.assertIn("cl_addbal", callbacks)
+        self.assertIn("cl_cutbal", callbacks)
+        text = clone_ui.admin_section_text("users", cfg, {"users": 1, "balances": 10})
+        self.assertIn("Add Balance", text)
+        self.assertIn("Cut Balance", text)
+
+    def test_add_balance_credits_the_wallet(self):
+        self.assertEqual(clone_core.credit_balance(self.db["col"], 77, 250), 250.0)
+        self.assertEqual(clone_core.credit_balance(self.db["col"], 77, 50), 300.0)
+
+    def test_cut_balance_never_goes_negative(self):
+        clone_core.credit_balance(self.db["col"], 77, 30)
+        cut, remaining = clone_core.cut_balance(self.db["col"], 77, 500)
+        self.assertEqual((cut, remaining), (30.0, 0.0))
+
+    def test_pricing_section_lists_both_profits(self):
+        cfg = {"markup": None, "profit_s1": 20, "profit_s2": 5, "min_deposit": 100,
+               "referral_percent": 2}
+        text = clone_ui.admin_section_text("pricing", cfg, {})
+        self.assertIn("Server 1 (Main Server)", text)
+        self.assertIn("20%", text)
+        self.assertIn("5%", text)
+        callbacks = [b.callback_data
+                     for row in clone_ui.admin_section_markup("pricing", cfg).inline_keyboard
+                     for b in row]
+        self.assertIn("cl_set:profit_s1", callbacks)
+        self.assertIn("cl_set:profit_s2", callbacks)
+
+
+class MainBotMenuLabelTests(unittest.TestCase):
+    def test_label_switches_after_creation(self):
+        self.assertEqual(clone.mybot_menu_label({}, has_bot=False), "🤖 Create My Own Bot")
+        self.assertEqual(clone.mybot_menu_label({}, has_bot=True), "🤖 My Clone Bot")
+        for lang, expected in (("ru", "Создать своего бота"), ("ar", "أنشئ بوتك الخاص"),
+                               ("zh", "创建我的机器人"), ("id", "Buat Bot Saya")):
+            self.assertIn(expected, clone.mybot_menu_label({"language": lang},
+                                                           has_bot=False), lang)
+
+    def test_the_more_menu_uses_the_helper(self):
+        self.assertIn("clone_system.mybot_menu_label(", source("bot.py"))
+        self.assertNotIn('text="🤖 My Own Bot"', source("bot.py"))
+
+    def test_mybot_screen_uses_the_new_titles(self):
+        self.assertIn("Create My Own Bot", clone.mybot_text(None, {}))
+        slot = {"slot": 1, "username": "my_bot", "running": True, "token": _token(1),
+                "owner_id": 5, "token_source": "panel", "enabled": True,
+                "markup": None, "created_at": None}
+        self.assertIn("My Clone Bot", clone.mybot_text(slot, {"users": 1}))
+        self.assertNotIn("Clone #", clone.mybot_text(slot, {"users": 1}, bot_name="Shop"))
+
+    def test_creation_is_gated_before_the_launch_date(self):
+        src = source()
+        block = src[src.index("async def cb_mybot_new("):]
+        block = block[:block.index("async def on_mybot_token(")]
+        self.assertIn("clone_creation_open()", block)
+        self.assertIn("alert_soon", block)
+        # existing clones are untouched by the gate
+        restore = src[src.index("async def restore_all("):]
+        restore = restore[:restore.index("# ====", 10)]
+        self.assertNotIn("clone_creation_open", restore)

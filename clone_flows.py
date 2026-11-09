@@ -66,6 +66,21 @@ AUTO_CHECK_TRIES = 6           # how many times the bot re-checks a crypto invoi
 MANUAL_METHODS = {"manual_upi"}
 AUTO_METHODS = {"fampay", "upi_gateway", "binance", "oxapay"}
 
+QR_FIELDS = ("fampay_qr_file_id", "manual_upi_qr")
+FIELD_PROVIDER = {
+    field: key
+    for key, spec in PROVIDERS.items()
+    for field in spec["fields"]
+}
+
+
+def dep_user(app, user_id) -> dict:
+    """The user document for a *third party* — used to reply in his language."""
+    try:
+        return app.users.find_one({"_id": int(user_id)}) or {"_id": user_id}
+    except Exception:                                  # pragma: no cover
+        return {"_id": user_id}
+
 
 # ==========================================================================
 #  RECHARGE
@@ -92,11 +107,14 @@ def register_recharge_handlers(app, dp, show_home) -> None:
                 from clone_core import _as_user_id
                 referrer = _as_user_id(user.get("referred_by"))
                 if referrer:
+                    referrer_user = dep_user(app, referrer)
                     await app.bot.send_message(
                         referrer,
-                        "<h2>🎁 Referral Commission</h2>"
-                        f"<blockquote>💰 <b>Earned:</b> <code>{money(bonus)}</code><br>"
-                        f"👤 <b>From user:</b> <code>{user_id}</code></blockquote>",
+                        f"<h2>{ui._t(referrer_user, 'refer_title')}</h2>"
+                        f"<blockquote>{ui._t(referrer_user, 'lbl_earned')} "
+                        f"<code>{money(bonus)}</code><br>"
+                        f"{ui._t(referrer_user, 'lbl_user_id')} "
+                        f"<code>{user_id}</code></blockquote>",
                     )
             except Exception:
                 pass
@@ -127,13 +145,13 @@ def register_recharge_handlers(app, dp, show_home) -> None:
     async def cb_pay(cq: CallbackQuery, state: FSMContext):
         provider = cq.data.split(":", 1)[1]
         cfg = app.settings()
-        if provider not in PROVIDERS or not provider_ready(cfg, provider):
-            return await cq.answer("This payment method is not available right now.",
-                                   show_alert=True)
         account = account_of(cq.from_user)
+        if provider not in PROVIDERS or not provider_ready(cfg, provider):
+            return await cq.answer(ui._t(account, "alert_pay_unavailable"),
+                                   show_alert=True)
 
         if provider == "fampay":
-            qr_id = cfg.get("fampay_qr_file_id")
+            qr_id = pay.raw_field(cfg, "fampay_qr_file_id")
             if qr_id:
                 try:
                     await app.bot.send_photo(cq.from_user.id, qr_id)
@@ -146,7 +164,7 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             return await cq.answer()
 
         if provider == "manual_upi":
-            qr_id = cfg.get("manual_upi_qr")
+            qr_id = pay.raw_field(cfg, "manual_upi_qr")
             if qr_id:
                 try:
                     await app.bot.send_photo(cq.from_user.id, qr_id)
@@ -170,11 +188,8 @@ def register_recharge_handlers(app, dp, show_home) -> None:
         await state.update_data(provider=provider)
         await app.show(
             cq.message,
-            "<h2>💵 Enter Amount</h2>"
-            "<blockquote>Send the amount you want to add in ₹ "
-            f"(minimum <code>{money(cfg.get('min_deposit') or DEFAULT_MIN_DEPOSIT)}</code>)"
-            f".<br>💱 <b>Rate:</b> <code>1 USDT = ₹{i18n.USD_RATE:,.0f}</code></blockquote>",
-            ui.ask_amount_markup("cl_recharge"),
+            ui.pay_amount_text(cfg, account),
+            ui.ask_amount_markup("cl_recharge", account),
         )
         await cq.answer()
 
@@ -183,27 +198,33 @@ def register_recharge_handlers(app, dp, show_home) -> None:
     async def on_amount(message: Message, state: FSMContext):
         data = await state.get_data()
         provider = data.get("provider")
+        account = account_of(message.from_user)
         raw = (message.text or "").replace("₹", "").replace(",", "").strip()
         try:
             amount = round(float(raw), 2)
         except ValueError:
             return await message.answer(
-                "<h2>⚠️ Wrong Amount</h2><blockquote>Send a number, for example "
-                "<code>500</code>.</blockquote>",
-                parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_bad_amount')}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         cfg = app.settings()
         minimum = float(cfg.get("min_deposit") or DEFAULT_MIN_DEPOSIT)
         if amount < minimum:
             return await message.answer(
-                f"<h2>⚠️ Minimum Deposit</h2><blockquote>Minimum is "
-                f"<code>{money(minimum)}</code>.</blockquote>",
-                parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'recharge_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_min_amount', minimum=money(minimum))}"
+                "</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         if amount > 500000:
             return await message.answer(
-                "❌ Amount too large — contact support.", parse_mode="HTML",
-                reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_big_amount')}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         await state.clear()
 
@@ -216,9 +237,10 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             if not result.get("success"):
                 await app.alert_owner(f"UPI gateway: {result.get('error')}")
                 return await message.answer(
-                    "<h2>⚠️ Service Busy</h2><blockquote>The payment gateway could not "
-                    "create an order. Please try again or use another method.</blockquote>",
-                    parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                    f"<h2>⚠️ {ui._t(account, 'pay_gateway_title')}</h2>"
+                    f"<blockquote>{ui._t(account, 'alert_busy')}</blockquote>",
+                    parse_mode="HTML",
+                    reply_markup=ui.ask_amount_markup("cl_recharge", account),
                 )
             order_id = str(result.get("order_id"))
             record_deposit(app.deposits, user_id=message.from_user.id,
@@ -226,13 +248,15 @@ def register_recharge_handlers(app, dp, show_home) -> None:
                            method="upi_gateway", reference=order_id, status="pending",
                            extra={"order_id": order_id, "qr_url": result.get("qr_url")})
             await message.answer(
-                ui.upi_gateway_text(amount, account_of(message.from_user))
-                + f"<blockquote>🆔 <b>Order:</b> <code>{ui._esc(order_id)}</code></blockquote>",
+                ui.upi_gateway_text(amount, account)
+                + f"<blockquote>{ui._t(account, 'lbl_order_id')} "
+                  f"<code>{ui._esc(order_id)}</code></blockquote>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [premium_button(text="✅ I Have Paid",
+                    [premium_button(text=ui._t(account, "btn_i_paid"),
                                     callback_data=f"cl_upicheck:{order_id}")],
-                    [premium_button(text="❌ Cancel", callback_data="cl_recharge")],
+                    [premium_button(text=ui._t(account, "btn_cancel"),
+                                    callback_data="cl_recharge")],
                 ]),
             )
             asyncio.create_task(_auto_check(app, order_id, "upi_gateway", amount, None))
@@ -248,9 +272,10 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             if not result.get("success"):
                 await app.alert_owner(f"OxaPay: {result.get('error')}")
                 return await message.answer(
-                    "<h2>⚠️ Service Busy</h2><blockquote>The crypto invoice could not be "
-                    "created. Please try again.</blockquote>",
-                    parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                    f"<h2>⚠️ {ui._t(account, 'invoice_title')}</h2>"
+                    f"<blockquote>{ui._t(account, 'alert_busy')}</blockquote>",
+                    parse_mode="HTML",
+                    reply_markup=ui.ask_amount_markup("cl_recharge", account),
                 )
             info = result.get("data") or {}
             track = str(info.get("track_id") or info.get("trackId") or order_id)
@@ -261,20 +286,14 @@ def register_recharge_handlers(app, dp, show_home) -> None:
                            extra={"order_id": order_id, "pay_url": pay_url})
             rows = []
             if pay_url:
-                rows.append([premium_button(text="💳 Pay Now", url=pay_url)])
-            rows.append([premium_button(text="✅ I Have Paid",
+                rows.append([premium_button(text=ui._t(account, "btn_pay_now"),
+                                            url=pay_url)])
+            rows.append([premium_button(text=ui._t(account, "btn_i_paid"),
                                         callback_data=f"cl_oxacheck:{track}")])
-            rows.append([premium_button(text="❌ Cancel", callback_data="cl_recharge")])
+            rows.append([premium_button(text=ui._t(account, "btn_cancel"),
+                                        callback_data="cl_recharge")])
             await message.answer(
-                "<h2>🌐 Crypto Invoice</h2>"
-                "<blockquote>"
-                f"💵 <b>Amount:</b> <code>{money(amount)}</code><br>"
-                f"🪙 <b>Credit:</b> <code>{amount / i18n.USD_RATE:,.2f} USDT</code><br>"
-                "🌐 <b>Coins:</b> USDT, BTC, ETH, TRX, LTC and more<br>"
-                "🕒 <b>Valid for:</b> <code>30 minutes</code>"
-                "</blockquote>"
-                "<p>👇 <i>Pay the invoice, then tap “I have paid” — the bot verifies it "
-                "automatically.</i></p>",
+                ui.invoice_text(amount, account),
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
             )
@@ -286,26 +305,29 @@ def register_recharge_handlers(app, dp, show_home) -> None:
     async def on_reference(message: Message, state: FSMContext):
         data = await state.get_data()
         provider = data.get("provider")
+        account = account_of(message.from_user)
         reference = (message.text or "").strip()
         await state.clear()
         if not reference or len(reference) > 128 or any(c.isspace() for c in reference):
             return await message.answer(
-                "<h2>⚠️ Invalid Reference</h2><blockquote>Send only the UTR / order id / "
-                "txid — no spaces.</blockquote>",
-                parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_invalid_ref')}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         if reference_used(app.deposits, reference):
             return await message.answer(
-                "<h2>⚠️ Already Used</h2><blockquote>This reference was already credited "
-                "once. Contact support if you think this is a mistake.</blockquote>",
-                parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_ref_used')}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         cfg = app.settings()
         user_id = message.from_user.id
         username = message.from_user.username or ""
         wait = await message.answer(
-            "<h2>🔄 Verifying Payment…</h2><blockquote>Checking with the payment provider."
-            "</blockquote>", parse_mode="HTML",
+            f"<h2>{ui._t(account, 'pay_verifying')}</h2>",
+            parse_mode="HTML",
         )
 
         amount = 0.0
@@ -343,10 +365,10 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             except Exception:
                 pass
             return await message.answer(
-                "<h2>❌ Payment Not Found</h2>"
-                "<blockquote>We could not verify this payment. Check the reference and "
-                "try again — if money was deducted, contact support.</blockquote>",
-                parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'pay_not_found_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'pay_not_found_body')}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
 
         minimum = float(cfg.get("min_deposit") or DEFAULT_MIN_DEPOSIT)
@@ -360,10 +382,11 @@ def register_recharge_handlers(app, dp, show_home) -> None:
                 "</blockquote>"
             )
             return await message.answer(
-                f"<h2>⚠️ Below Minimum</h2><blockquote>Verified "
-                f"<code>{money(amount)}</code>, but the minimum is "
-                f"<code>{money(minimum)}</code>. Contact support.</blockquote>",
-                parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_min_amount', minimum=money(minimum))}"
+                "</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
 
         new_balance, bonus = await _credit(app, user_id, amount, provider, reference,
@@ -372,17 +395,23 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             await wait.delete()
         except Exception:
             pass
+        fresh = account_of(message.from_user)
+        fresh["balance"] = new_balance
+        bonus_line = (f"<br>{ui._t(fresh, 'ref_bonus')} <code>{money(bonus)}</code>"
+                      if bonus else "")
         await message.answer(
-            "<h2>✅ Payment Verified</h2>"
+            f"<h2>{ui._t(fresh, 'pay_verified_title')}</h2>"
             "<blockquote>"
-            f"💵 <b>Added:</b> <code>{money(amount)}</code><br>"
-            f"💳 <b>Balance:</b> <code>{money(new_balance)}</code>"
-            f"{'<br>🎁 <b>Referral bonus:</b> <code>' + money(bonus) + '</code>' if bonus else ''}"
+            f"{ui._t(fresh, 'lbl_added')} <code>{money(amount)}</code><br>"
+            f"{ui._t(fresh, 'lbl_balance')} <code>{money(new_balance)}</code>"
+            f"{bonus_line}"
             "</blockquote>",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [premium_button(text="✈️ Buy Telegram Account", callback_data="cl_buy")],
-                [premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                [premium_button(text=f"✈️ {ui.label(fresh, 'buy_tg')}",
+                                callback_data="cl_buy")],
+                [premium_button(text=f"⬅️ {ui.label(fresh, 'back')}",
+                                callback_data="cl_home")],
             ]),
         )
         await app.notify_owner(
@@ -402,6 +431,7 @@ def register_recharge_handlers(app, dp, show_home) -> None:
     @dp.message(StateFilter(states.manual_payment))
     async def on_manual_payment(message: Message, state: FSMContext):
         raw = (message.text or "").strip()
+        account = account_of(message.from_user)
         await state.clear()
         parts = [p for p in re.split(r"[\s,|]+", raw) if p]
         amount = None
@@ -413,21 +443,25 @@ def register_recharge_handlers(app, dp, show_home) -> None:
         reference = " ".join(parts[1:])[:80]
         if not amount or amount <= 0 or not reference:
             return await message.answer(
-                "<h2>⚠️ Wrong Format</h2><blockquote>Send <b>amount and UTR</b>, for "
-                "example <code>500 123456789012</code>.</blockquote>",
-                parse_mode="HTML", reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'pay_manual_bad')}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         if reference_used(app.deposits, reference):
             return await message.answer(
-                "❌ This reference was already used.", parse_mode="HTML",
-                reply_markup=ui.ask_amount_markup("cl_recharge"),
+                f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_ref_used')}</blockquote>",
+                parse_mode="HTML",
+                reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         cfg = app.settings()
         minimum = float(cfg.get("min_deposit") or DEFAULT_MIN_DEPOSIT)
         if amount < minimum:
             return await message.answer(
-                f"<h2>⚠️ Minimum Deposit</h2><blockquote>Minimum is "
-                f"<code>{money(minimum)}</code>.</blockquote>",
+                f"<h2>{ui._t(account, 'recharge_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'alert_min_amount', minimum=money(minimum))}"
+                "</blockquote>",
                 parse_mode="HTML",
             )
         deposit = record_deposit(
@@ -451,12 +485,12 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             ]]),
         )
         await message.answer(
-            "<h2>⏳ Request Sent</h2>"
-            "<blockquote>The owner verifies the payment and adds the balance. You will "
-            "get a message the moment it is approved.</blockquote>",
+            f"<h2>{ui._t(account, 'pending_request_title')}</h2>"
+            f"<blockquote>{ui._t(account, 'pending_request_body')}</blockquote>",
             parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                [premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                [premium_button(text=f"⬅️ {ui.label(account, 'back')}",
+                                callback_data="cl_home")],
             ]),
         )
 
@@ -477,9 +511,9 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             try:
                 await app.bot.send_message(
                     dep["user_id"],
-                    "<h2>❌ Deposit Rejected</h2>"
-                    "<blockquote>The payment could not be verified. Please contact "
-                    "support.</blockquote>",
+                    f"<h2>{ui._t(dep_user(app, dep['user_id']), 'pay_failed_title')}</h2>"
+                    f"<blockquote>{ui._t(dep_user(app, dep['user_id']), 'deposit_rejected')}"
+                    "</blockquote>",
                 )
             except Exception:
                 pass
@@ -493,12 +527,14 @@ def register_recharge_handlers(app, dp, show_home) -> None:
                                            username=str(dep.get("username") or ""))
         set_deposit_status(app.deposits, dep_id, "approved")
         try:
+            target_user = dep_user(app, dep["user_id"])
+            target_user["balance"] = new_balance
             await app.bot.send_message(
                 dep["user_id"],
-                "<h2>✅ Deposit Approved</h2>"
+                f"<h2>{ui._t(target_user, 'pay_verified_title')}</h2>"
                 "<blockquote>"
-                f"💵 <b>Added:</b> <code>{money(amount)}</code><br>"
-                f"💳 <b>Balance:</b> <code>{money(new_balance)}</code>"
+                f"{ui._t(target_user, 'lbl_added')} <code>{money(amount)}</code><br>"
+                f"{ui._t(target_user, 'lbl_balance')} <code>{money(new_balance)}</code>"
                 "</blockquote>",
             )
         except Exception:
@@ -515,32 +551,34 @@ def register_recharge_handlers(app, dp, show_home) -> None:
     @dp.callback_query(F.data.startswith("cl_upicheck:"))
     async def cb_upi_check(cq: CallbackQuery):
         order_id = cq.data.split(":", 1)[1]
+        viewer = dep_user(app, cq.from_user.id)
         dep = app.deposits.find_one({"method": "upi_gateway", "reference": order_id})
         if not dep:
-            return await cq.answer("Payment record not found.", show_alert=True)
+            return await cq.answer(ui._t(viewer, "pay_record_missing"), show_alert=True)
         if str(dep.get("status")) == "approved":
-            return await cq.answer("Already credited ✅", show_alert=True)
+            return await cq.answer(ui._t(viewer, "already_credited"), show_alert=True)
         cfg = app.settings()
         paid = await asyncio.to_thread(pay.verify_upi_order, cfg, order_id)
         if not paid:
-            return await cq.answer(
-                "⏳ Payment not received yet. Pay the exact amount, then try again.",
-                show_alert=True,
-            )
+            return await cq.answer(ui._t(viewer, "pay_not_received"), show_alert=True)
         amount = float(dep.get("amount") or 0)
         new_balance, _bonus = await _credit(app, dep["user_id"], amount, "upi_gateway",
                                             order_id, username=str(dep.get("username") or ""))
         set_deposit_status(app.deposits, dep["_id"], "approved")
+        viewer = dep_user(app, cq.from_user.id)
+        viewer["balance"] = new_balance if str(cq.from_user.id) == str(dep["user_id"]) else viewer.get("balance")
         await app.show(
             cq.message,
-            "<h2>✅ Payment Verified</h2>"
+            f"<h2>{ui._t(viewer, 'pay_verified_title')}</h2>"
             "<blockquote>"
-            f"💵 <b>Added:</b> <code>{money(amount)}</code><br>"
-            f"💳 <b>Balance:</b> <code>{money(new_balance)}</code>"
+            f"{ui._t(viewer, 'lbl_added')} <code>{money(amount)}</code><br>"
+            f"{ui._t(viewer, 'lbl_balance')} <code>{money(new_balance)}</code>"
             "</blockquote>",
             InlineKeyboardMarkup(inline_keyboard=[
-                [premium_button(text="✈️ Buy Telegram Account", callback_data="cl_buy")],
-                [premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                [premium_button(text=f"✈️ {ui.label(viewer, 'buy_tg')}",
+                                callback_data="cl_buy")],
+                [premium_button(text=f"⬅️ {ui.label(viewer, 'back')}",
+                                callback_data="cl_home")],
             ]),
         )
         await cq.answer("Credited")
@@ -548,30 +586,33 @@ def register_recharge_handlers(app, dp, show_home) -> None:
     @dp.callback_query(F.data.startswith("cl_oxacheck:"))
     async def cb_oxa_check(cq: CallbackQuery):
         track = cq.data.split(":", 1)[1]
+        viewer = dep_user(app, cq.from_user.id)
         dep = app.deposits.find_one({"method": "oxapay", "reference": track})
         if not dep:
-            return await cq.answer("Invoice not found.", show_alert=True)
+            return await cq.answer(ui._t(viewer, "invoice_missing"), show_alert=True)
         if str(dep.get("status")) == "approved":
-            return await cq.answer("Already credited ✅", show_alert=True)
+            return await cq.answer(ui._t(viewer, "already_credited"), show_alert=True)
         cfg = app.settings()
         result = await asyncio.to_thread(pay.check_oxapay, cfg, track)
         if not result.get("paid"):
-            return await cq.answer("⏳ Invoice not paid yet. Please try again shortly.",
-                                   show_alert=True)
+            return await cq.answer(ui._t(viewer, "invoice_unpaid"), show_alert=True)
         amount = float(dep.get("amount") or 0)
         new_balance, _bonus = await _credit(app, dep["user_id"], amount, "oxapay", track,
                                             username=str(dep.get("username") or ""))
         set_deposit_status(app.deposits, dep["_id"], "approved")
+        viewer = dep_user(app, cq.from_user.id)
         await app.show(
             cq.message,
-            "<h2>✅ Crypto Payment Verified</h2>"
+            f"<h2>{ui._t(viewer, 'pay_verified_title')}</h2>"
             "<blockquote>"
-            f"💵 <b>Added:</b> <code>{money(amount)}</code><br>"
-            f"💳 <b>Balance:</b> <code>{money(new_balance)}</code>"
+            f"{ui._t(viewer, 'lbl_added')} <code>{money(amount)}</code><br>"
+            f"{ui._t(viewer, 'lbl_balance')} <code>{money(new_balance)}</code>"
             "</blockquote>",
             InlineKeyboardMarkup(inline_keyboard=[
-                [premium_button(text="✈️ Buy Telegram Account", callback_data="cl_buy")],
-                [premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                [premium_button(text=f"✈️ {ui.label(viewer, 'buy_tg')}",
+                                callback_data="cl_buy")],
+                [premium_button(text=f"⬅️ {ui.label(viewer, 'back')}",
+                                callback_data="cl_home")],
             ]),
         )
         await cq.answer("Credited")
@@ -599,11 +640,15 @@ async def _auto_check(app, reference: str, method: str, amount: float, _unused) 
                            username=str(dep.get("username") or ""), amount=amount,
                            method=method, reference=reference, status="approved")
             set_deposit_status(app.deposits, dep["_id"], "approved")
+            target_user = dep_user(app, dep["user_id"])
+            target_user["balance"] = new_balance
             await app.bot.send_message(
                 dep["user_id"],
-                "<h2>✅ Payment Verified</h2>"
-                f"<blockquote>💵 <b>Added:</b> <code>{money(amount)}</code><br>"
-                f"💳 <b>Balance:</b> <code>{money(new_balance)}</code></blockquote>",
+                f"<h2>{ui._t(target_user, 'pay_verified_title')}</h2>"
+                f"<blockquote>{ui._t(target_user, 'lbl_added')} "
+                f"<code>{money(amount)}</code><br>"
+                f"{ui._t(target_user, 'lbl_balance')} "
+                f"<code>{money(new_balance)}</code></blockquote>",
             )
             await app.notify_owner(
                 "<h2>💰 Deposit Credited</h2>"
@@ -717,6 +762,13 @@ def register_admin_handlers(app, dp, show_home) -> None:
         "markup": ("📈 Profit %",
                    "Send your profit percentage (for example <code>15</code>). It is added "
                    "on top of the store price."),
+        "profit_s1": ("📈 Server 1 Profit %",
+                      "Send your profit percentage for <b>Server 1 (Main Server)</b>, for "
+                      "example <code>20</code>. A store price of <code>₹100</code> is then "
+                      "sold to your buyers for <code>₹120</code>."),
+        "profit_s2": ("📈 Server 2 Profit %",
+                      "Send your profit percentage for <b>Server 2 (Good Quality)</b>, for "
+                      "example <code>15</code>."),
         "min_deposit": ("💰 Minimum Deposit",
                         "Send the minimum recharge amount in ₹ (for example "
                         "<code>100</code>)."),
@@ -727,7 +779,8 @@ def register_admin_handlers(app, dp, show_home) -> None:
     FIELD_SECTION = {
         "bot_name": "business", "support": "business", "sales_channel": "business",
         "admin_channel": "business", "updates_channel": "business", "api_key": "api",
-        "markup": "pricing", "min_deposit": "pricing", "referral_percent": "pricing",
+        "markup": "pricing", "profit_s1": "pricing", "profit_s2": "pricing",
+        "min_deposit": "pricing", "referral_percent": "pricing",
     }
 
     # ---------- cut balance (owner) ----------
@@ -802,14 +855,17 @@ def register_admin_handlers(app, dp, show_home) -> None:
         except ValueError as exc:
             return await message.answer(f"❌ {ui._esc(str(exc))}", parse_mode="HTML")
         try:
+            user = dep_user(app, user_id)
+            user["balance"] = remaining
             await app.bot.send_message(
                 int(user_id),
-                "<h2>✂️ Balance Adjusted</h2>"
+                f"<h2>{ui._t(user, 'cut_notice_title')}</h2>"
                 "<blockquote>"
-                f"➖ <b>Cut:</b> <code>{money(cut)}</code><br>"
-                f"💰 <b>New balance:</b> <code>{money(remaining)}</code>"
+                f"{ui._t(user, 'lbl_cut')} <code>{money(cut)}</code><br>"
+                f"{ui._t(user, 'lbl_new_balance')} "
+                f"<code>{ui.display_money(user, remaining)}</code>"
                 "</blockquote>"
-                "<p>❓ <i>Think this is a mistake? Contact support.</i></p>",
+                f"<p>❓ <i>{ui._t(user, 'support_title')}</i></p>",
             )
         except Exception:
             pass
@@ -832,6 +888,113 @@ def register_admin_handlers(app, dp, show_home) -> None:
             f"🆔 <b>User:</b> <code>{user_id}</code><br>"
             f"➖ <b>Cut:</b> <code>{money(cut)}</code><br>"
             f"💰 <b>Left:</b> <code>{money(remaining)}</code>"
+            "</blockquote>",
+            channels=("admin_channel",),
+        )
+
+    # ---------- add balance (owner) ----------
+    @dp.callback_query(F.data == "cl_addbal")
+    async def cb_add_balance(cq: CallbackQuery, state: FSMContext):
+        if not app.is_owner(cq.from_user.id):
+            return await cq.answer("Only the owner can use this.", show_alert=True)
+        await state.set_state(states.add_user)
+        stats = app.stats()
+        await app.show(
+            cq.message,
+            "<h2>➕ Add Balance — Step 1/2</h2>"
+            "<blockquote>"
+            f"👥 <b>Users:</b> <code>{stats.get('users', 0):,}</code> · "
+            f"💰 <b>Wallet money held:</b> <code>{money(stats.get('balances'))}</code>"
+            "</blockquote>"
+            "<blockquote>Send the <b>Telegram ID</b> of the user who gets the money "
+            "(the user is notified instantly).</blockquote>",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="❌ Cancel", callback_data="cl_adm:users")],
+            ]),
+        )
+        await cq.answer()
+
+    @dp.message(StateFilter(states.add_user))
+    async def on_add_user(message: Message, state: FSMContext):
+        if not app.is_owner(message.from_user.id):
+            return
+        raw = re.sub(r"[^0-9]", "", message.text or "")
+        account = app.users.find_one({"_id": int(raw)}) if raw else None
+        if not account:
+            return await message.answer(
+                "❌ No user with that ID has started this bot. Try again or tap Cancel.",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                    [premium_button(text="❌ Cancel", callback_data="cl_adm:users")],
+                ]),
+            )
+        await state.update_data(add_user=int(raw))
+        await state.set_state(states.add_amount)
+        await message.answer(
+            "<h2>➕ Add Balance — Step 2/2</h2>"
+            "<blockquote>"
+            f"🆔 <b>User:</b> <code>{int(raw)}</code><br>"
+            f"👤 <b>Username:</b> <code>@{ui._esc(account.get('username') or 'N/A')}</code><br>"
+            f"💰 <b>Balance now:</b> "
+            f"<code>{ui.display_money(account, account.get('balance'))}</code>"
+            "</blockquote>"
+            "<blockquote>Send how much to add to <b>this wallet</b>.</blockquote>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="❌ Cancel", callback_data="cl_adm:users")],
+            ]),
+        )
+
+    @dp.message(StateFilter(states.add_amount))
+    async def on_add_amount(message: Message, state: FSMContext):
+        if not app.is_owner(message.from_user.id):
+            return
+        data = await state.get_data()
+        user_id = data.get("add_user")
+        await state.clear()
+        raw = re.sub(r"[^0-9.]", "", message.text or "")
+        try:
+            amount = round(float(raw), 2)
+        except ValueError:
+            return await message.answer("❌ Send a number, for example <code>50</code>.",
+                                        parse_mode="HTML")
+        if amount <= 0:
+            return await message.answer("❌ Amount must be greater than zero.",
+                                        parse_mode="HTML")
+        new_balance = credit_balance(app.users, int(user_id), amount)
+        user = dep_user(app, user_id)
+        user["balance"] = new_balance
+        try:
+            await app.bot.send_message(
+                int(user_id),
+                f"<h2>{ui._t(user, 'balance_received_title')}</h2>"
+                "<blockquote>"
+                f"{ui._t(user, 'lbl_added')} <code>{money(amount)}</code><br>"
+                f"{ui._t(user, 'lbl_balance')} "
+                f"<code>{ui.display_money(user, new_balance)}</code>"
+                "</blockquote>",
+            )
+        except Exception:
+            pass
+        await message.answer(
+            "<h2>✅ Balance Added</h2>"
+            "<blockquote>"
+            f"🆔 <b>User:</b> <code>{user_id}</code><br>"
+            f"➕ <b>Added:</b> <code>{money(amount)}</code><br>"
+            f"💰 <b>New balance:</b> <code>{money(new_balance)}</code>"
+            "</blockquote>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="➕ Add Again", callback_data="cl_addbal")],
+                [premium_button(text="⬅️ Users", callback_data="cl_adm:users")],
+            ]),
+        )
+        await app.log_sales(
+            "<h2>➕ Balance Added — Owner</h2>"
+            "<blockquote>"
+            f"🆔 <b>User:</b> <code>{user_id}</code><br>"
+            f"➕ <b>Added:</b> <code>{money(amount)}</code><br>"
+            f"💰 <b>Balance:</b> <code>{money(new_balance)}</code>"
             "</blockquote>",
             channels=("admin_channel",),
         )
@@ -905,6 +1068,39 @@ def register_admin_handlers(app, dp, show_home) -> None:
         )
         await cq.answer()
 
+    @dp.callback_query(F.data.startswith("cl_payf:"))
+    async def cb_payment_field(cq: CallbackQuery, state: FSMContext):
+        """Every field button of a provider screen — QR images included."""
+        if not app.is_owner(cq.from_user.id):
+            return await cq.answer("Only the owner can use this.", show_alert=True)
+        field = cq.data.split(":", 1)[1]
+        if field not in FIELD_META:
+            return await cq.answer("Unknown field.", show_alert=True)
+        provider = FIELD_PROVIDER.get(field)
+        if not provider:
+            return await cq.answer("Unknown payment method.", show_alert=True)
+        await state.set_state(states.setting_value)
+        await state.update_data(payment_field=field, provider=provider)
+        title, hint, _secret = FIELD_META[field]
+        if field in QR_FIELDS:
+            body = ("Send the <b>QR image as a photo</b> — buyers see it on the payment "
+                    "screen and scan it with any UPI app.<br>"
+                    "A screenshot from your UPI app works perfectly.")
+            if pay.raw_field(app.settings(), field):
+                body += ("<br><br>✅ A QR image is already saved — a new photo replaces "
+                         "it.")
+        else:
+            body = hint
+        await app.show(
+            cq.message,
+            f"<h2>{title}</h2><blockquote>{body}</blockquote>",
+            InlineKeyboardMarkup(inline_keyboard=[
+                [premium_button(text="❌ Cancel",
+                                callback_data=f"cl_adm:pay:{provider}")],
+            ]),
+        )
+        await cq.answer()
+
     @dp.message(StateFilter(states.setting_value))
     async def on_admin_value(message: Message, state: FSMContext):
         """One state serves both plain settings and payment fields."""
@@ -919,18 +1115,18 @@ def register_admin_handlers(app, dp, show_home) -> None:
         # QR uploads arrive as photos
         if getattr(message, "photo", None):
             qr_field = payment_field or field
-            if qr_field not in {"fampay_qr_file_id", "manual_upi_qr"}:
-                return await message.answer("❌ Send text for this field.",
-                                            parse_mode="HTML")
+            if qr_field not in QR_FIELDS:
+                return await message.answer(
+                    "❌ This field needs text, not a photo.", parse_mode="HTML",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                        [premium_button(text="⬅️ Back",
+                                        callback_data=f"cl_adm:pay:{provider or 'fampay'}")],
+                    ]),
+                )
+            provider = provider or FIELD_PROVIDER.get(qr_field) or "manual_upi"
             set_payment_field(app.settings_doc, qr_field, message.photo[-1].file_id)
             cfg = app.settings()
-            await message.answer(
-                "✅ QR image saved.", parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [premium_button(text="⬅️ Back",
-                                    callback_data=f"cl_adm:pay:{provider or 'manual_upi'}")],
-                ]),
-            )
+            await message.answer("✅ QR image saved.", parse_mode="HTML")
             return await app.show(message, ui.provider_text(provider, cfg),
                                   ui.provider_markup(provider, cfg), edit=False)
 
@@ -980,7 +1176,8 @@ def register_admin_handlers(app, dp, show_home) -> None:
                 else:
                     update_clone_settings(app.settings_doc,
                                           updates_channel="@" + raw.lstrip("@"))
-            elif field in {"markup", "min_deposit", "referral_percent"}:
+            elif field in {"markup", "profit_s1", "profit_s2", "min_deposit",
+                           "referral_percent"}:
                 value = float(re.sub(r"[^0-9.]", "", raw) or 0)
                 if value < 0:
                     raise ValueError("Value cannot be negative.")

@@ -112,7 +112,17 @@ More → 💸 Balance | 🔁 Transfer Balance
 ✈️ Server 2 (Good Quality)     ← live numbers from the stock API
 ```
 
-Both lists are cheapest first, 20 per page with the `• N •` page marker.
+Both lists are cheapest first, **20 per page in two columns of 10** (left 10 /
+right 10) with the `• N •` page marker.
+
+### Buyer language (`clone_i18n.py`)
+
+A clone buyer picks his language once and **every** screen follows it — dashboard,
+servers, stock list, order confirmation, purchase card, code, account, wallet,
+history, recharge, each payment screen, alerts, support and referrals. The
+catalogue (`clone_i18n.py`) holds the same keys in **en · ru · ar · zh · id**;
+a missing key falls back to English, and the parity test refuses a release when
+one language is short a line.
 
 ### Server 1 vs Server 2
 
@@ -129,6 +139,27 @@ in every clone instantly, and a clone can never hand out an account the main bot
 already sold. When the last number for a country is taken, its stock counter hits
 zero and the country disappears from the list.
 
+#### Server 1 money flow
+
+The store price is paid by the **clone owner's main-store wallet**, and only he
+can sell:
+
+```
+store price  ₹100   →  clone profit 20%  →  buyer sees ₹120
+buyer pays   ₹120   from his clone wallet
+owner pays   ₹100   from his main store wallet (db.users, the same account)
+owner keeps  ₹20    profit — nothing else moves
+```
+
+* the **store price is debited first** (atomic `$gte` guard): if the owner's
+  main-store wallet is short, the sale is refused — **nobody is charged**, the
+  number stays in stock, the owner gets an alert with his current balance, and
+  the buyer only sees `❌ Purchase failed — please contact support.`;
+* then the buyer's clone wallet is charged, the number is claimed atomically and
+  the order is written with `server: "s1"`, `store_price` and `profit`;
+* if any later step fails (sold out, wallet race) **both** wallets are restored —
+  no silent loss, every sale is logged and alerted.
+
 ### Owner panel (`/admin`, sections like the main bot)
 
 | Section | What it does |
@@ -136,17 +167,30 @@ zero and the country disappears from the list.
 | 💼 **Business** | bot name, support username, sales + admin log channels, public updates channel |
 | 🔑 **API & Stock** | the owner's own Developer API key (`TGAS…`, stored masked) — the endpoint is fixed and never shown |
 | 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · OxaPay · Manual UPI |
-| 🏷 **Pricing** | profit %, minimum deposit, referral %, gift-code creation |
+| 🏷 **Pricing** | **Server 1 profit %** and **Server 2 profit %** (separate), minimum deposit, referral %, gift-code creation |
 | ⚙️ **Settings** | maintenance mode, gift codes, test log |
-| 👥 **Users** | wallet control — **✂️ Cut Balance** (two steps: user ID → amount) |
+| 👥 **Users** | wallet control — **➕ Add Balance** and **✂️ Cut Balance** (two steps each: user ID → amount) |
 | 📊 **Statistics** | live users, orders, sales, recharges, pending deposits, codes |
 
-`✂️ Cut Balance` charges a user's wallet without ever going below zero: the user is
-notified, the new balance is written to the owner's admin log, and the owner sees
-the exact cut and the remaining balance.
+`➕ Add Balance` credits a user's wallet by hand (a payment received outside the
+bot, a goodwill credit, a refund) and `✂️ Cut Balance` charges it — a cut never
+goes below zero. Both notify the user in **his** language, write the new balance
+to the owner's admin log, and show the owner the exact amount and what is left.
+
+### Payment QR upload (`cl_payf:`)
+
+Every field button on a provider screen is handled by `cl_payf:{field}`. The QR
+fields (`fampay_qr_file_id`, `manual_upi_qr`) open a prompt that accepts a
+**photo**: the `file_id` is stored in the owner's own settings and the buyer's
+payment screen sends that image. Old key spellings (`manual_upi_qr_file_id`,
+`fampay_qr`) are read through one alias table, so nothing already saved is lost.
 
 Pricing: `₹ = provider USD × 1.2 × 100 × (1 + profit%/100)`; API prices are already
 marked up, so there the clone only adds `× 100 × (1 + profit%/100)`.
+
+Each server uses **its own** profit: Server 1 → `profit_s1`, Server 2 →
+`profit_s2`. A clone that never set them keeps the old single `markup` value, so
+upgrading never silently changes an existing bot's prices.
 
 ### Public card branding (sales log)
 
@@ -183,9 +227,26 @@ no outside help:
 Only configured providers appear in `💳 Recharge`; verified references are stored in
 the clone's own `deposits` ledger so **nothing can be credited twice**.
 
+### Creation schedule — 20 November
+
+The main bot's `More` menu button reads **`🤖 Create My Own Bot`** before the user
+owns a clone and **`🤖 My Clone Bot`** after it (`clone.mybot_menu_label`).
+
+Creating a **new** clone opens on **20 November 2026 (UTC)**:
+
+| When | What a buyer sees | Existing clones |
+| --- | --- | --- |
+| before 20 Nov | a professional **🚀 Bot Clone — Available Soon** card — launch date, what is included, a `🔔 Notify Me` button and “already created a clone? it keeps running” | **keep running, untouched** |
+| from 20 Nov | the normal “send your bot token” flow | unchanged |
+
+The date lives in `clone.CLONE_LAUNCH_DEFAULT` and can be moved without a code
+change with `CLONE_LAUNCH_AT=2026-11-20` (also `<code>YYYY-MM-DDTHH:MM</code>`).
+Only **creation** is gated — `restore_all()` and every running clone never look at
+the schedule, so nothing that already exists can be affected.
+
 ### Stop · Disconnect · data
 
-A clone has three controls, on both sides (owner in `More → 🤖 My Own Bot`, admin
+A clone has three controls, on both sides (owner in `More → 🤖 My Clone Bot`, admin
 in `Admin Panel → 🤖 Clone Bots → slot`):
 
 | Action | What happens |
@@ -226,6 +287,7 @@ The store key and the store endpoint are not visible inside a clone at all.
 
 `clone_core.py` (slots, wallet, pricing, API client) · `clone_pay.py` (gateways +
 guides) · `clone_s1.py` (Server 1 — store stock, atomic claim, session codes) ·
+`clone_i18n.py` (every buyer screen in en · ru · ar · zh · id) ·
 `clone_ui.py` (screens) · `clone_app.py` (`CloneApp`) · `clone_flows.py` (recharge
 + owner panel) · `clone.py` (admin hub, “My Own Bot”, lifecycle).
 

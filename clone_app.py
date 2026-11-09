@@ -37,6 +37,7 @@ import sales_log
 import clone_s1 as s1_stock
 from clone_core import (
     DEFAULT_REFERRAL_PERCENT,
+    effective_profit,
     LAST_ERROR,
     REGISTRY,
     RESTART_TEXT,
@@ -52,6 +53,9 @@ from clone_core import (
     credit_balance,
     default_markup,
     get_or_create_clone_user,
+    main_store_balance,
+    main_store_credit,
+    main_store_debit,
     money,
     reason_short,
     register_referral,
@@ -71,6 +75,8 @@ class CloneStates(StatesGroup):
     setting_value = State()
     cut_user = State()
     cut_amount = State()
+    add_user = State()
+    add_amount = State()
     pay_amount = State()
     pay_reference = State()
     manual_payment = State()
@@ -135,9 +141,30 @@ class CloneApp:
     def settings(self) -> dict:
         return clone_settings(self.settings_doc)
 
+    def profit(self, server: int = 2) -> float:
+        """Profit % for one server — Server 1 and Server 2 are separate."""
+        return effective_profit(self.settings(), server, default_markup(self.settings_col))
+
     def markup(self) -> float:
-        value = self.settings().get("markup")
-        return default_markup(self.settings_col) if value is None else float(value)
+        """Server 2 profit (kept as the historic name)."""
+        return self.profit(2)
+
+    def markup_s1(self) -> float:
+        return self.profit(1)
+
+    def owner_store_balance(self) -> float:
+        """Money this clone's owner holds in the **main store** bot."""
+        return main_store_balance(self.db, self.owner_id)
+
+    def server1_price(self, row: dict) -> tuple[float, float]:
+        """``(buyer_price, store_price)`` for one Server 1 row.
+
+        The buyer pays the store price plus this clone's Server 1 profit; the
+        **store price** is what leaves the owner's main-store wallet.
+        """
+        store_price = round(float(row.get("store_price") or row.get("price") or 0), 2)
+        buyer_price = round(float(row.get("price") or 0), 2)
+        return buyer_price, store_price
 
     def api_key(self) -> str:
         """Only the owner's own stock key — a clone never borrows the store key.
@@ -161,7 +188,7 @@ class CloneApp:
         return s1_stock.server1_active(self.settings_col)
 
     def server1_rows(self) -> list[dict]:
-        return s1_stock.stock_rows(self.db, self.markup())
+        return s1_stock.stock_rows(self.db, self.markup_s1())
 
     def bot_name(self) -> str:
         cfg = self.settings()
@@ -213,8 +240,8 @@ class CloneApp:
         """Raw API errors go to the owner, never to a buyer."""
         if user_id is not None and self.is_owner(user_id):
             return reason_short(message)
-        return ("Service is busy right now — please try again in a moment or "
-                "contact the admin.")
+        user = self.users.find_one({"_id": int(user_id)}) if user_id else {}
+        return ui._t(user or {}, "alert_busy")
 
     async def notify_owner(self, text: str) -> bool:
         cfg = self.settings()
@@ -281,7 +308,7 @@ class CloneApp:
             account = self.user_doc(from_user)
             if not account.get("language"):
                 return await self.show(
-                    target, i18n.TEXT["en"]["choose_language"],
+                    target, ui._t(None, "choose_language"),
                     ui.language_markup(None, back=False), edit=edit,
                 )
             await self.show(target, ui.dashboard_text(from_user, self.bot_name(),
@@ -296,17 +323,18 @@ class CloneApp:
             if arg.startswith("ref_"):
                 if register_referral(self.users, message.from_user.id, arg[4:]):
                     try:
+                        referrer = (self.users.find_one({"_id": int(arg[4:])})
+                                    or {"_id": arg[4:]})
                         await self.bot.send_message(
                             int(arg[4:]),
-                            "<h2>🎉 New Referral</h2>"
-                            "<blockquote>Somebody joined with your link — you will earn "
-                            "commission on every recharge they make.</blockquote>",
+                            f"<h2>{ui._t(referrer, 'ref_new_title')}</h2>"
+                            f"<blockquote>{ui._t(referrer, 'ref_new_body')}</blockquote>",
                         )
                     except Exception:
                         pass
             if not account.get("language"):
                 return await self.show(
-                    message, i18n.TEXT["en"]["choose_language"],
+                    message, ui._t(None, "choose_language"),
                     ui.language_markup(None, back=False), edit=False,
                 )
             await show_home(message, message.from_user, edit=False)
@@ -321,38 +349,41 @@ class CloneApp:
         async def cb_language(cq: CallbackQuery):
             code = cq.data.split(":", 1)[1]
             if code not in i18n.LANGUAGES:
-                return await cq.answer("Unknown language.", show_alert=True)
+                return await cq.answer(ui._t(None, "alert_unknown_lang"), show_alert=True)
             self.users.update_one({"_id": cq.from_user.id},
                                   {"$set": {"language": code}}, upsert=True)
             account = self.user_doc(cq.from_user)
-            await cq.answer("✅ Language saved")
+            await cq.answer(ui._t(account, "alert_lang_saved"))
             if not account.get("currency"):
-                return await self.show(cq.message, i18n.TEXT[code]["choose_currency"],
-                                       ui.currency_markup(None, back=False))
+                return await self.show(cq.message, ui._t(account, "choose_currency"),
+                                       ui.currency_markup(None, back=False, user=account))
             await show_home(cq.message, cq.from_user, edit=True)
 
         @dp.callback_query(F.data.startswith("cl_cur:"))
         async def cb_currency(cq: CallbackQuery):
+            account = self.user_doc(cq.from_user)
             code = cq.data.split(":", 1)[1].upper()
             if code not in i18n.CURRENCIES:
-                return await cq.answer("Unknown currency.", show_alert=True)
+                return await cq.answer(ui._t(account, "alert_unknown_currency"),
+                                       show_alert=True)
             self.users.update_one({"_id": cq.from_user.id},
                                   {"$set": {"currency": code}}, upsert=True)
-            await cq.answer("✅ Currency saved")
+            account = self.user_doc(cq.from_user)
+            await cq.answer(ui._t(account, "alert_cur_saved"))
             await show_home(cq.message, cq.from_user, edit=True)
 
         @dp.callback_query(F.data == "cl_language")
         async def cb_language_menu(cq: CallbackQuery):
             account = self.user_doc(cq.from_user)
-            await self.show(cq.message, i18n.TEXT["en"]["choose_language"],
-                            ui.language_markup(account.get("language")))
+            await self.show(cq.message, ui._t(account, "choose_language"),
+                            ui.language_markup(account.get("language"), user=account))
             await cq.answer()
 
         @dp.callback_query(F.data == "cl_currency")
         async def cb_currency_menu(cq: CallbackQuery):
             account = self.user_doc(cq.from_user)
-            await self.show(cq.message, i18n.TEXT["en"]["choose_currency"],
-                            ui.currency_markup(account.get("currency")))
+            await self.show(cq.message, ui._t(account, "choose_currency"),
+                            ui.currency_markup(account.get("currency"), user=account))
             await cq.answer()
 
         # ---------- account / more / settings ----------
@@ -362,9 +393,12 @@ class CloneApp:
             count = len(list(self.orders.find({"user_id": cq.from_user.id})))
             await self.show(cq.message, ui.account_text(account, count),
                             InlineKeyboardMarkup(inline_keyboard=[
-                                [ui.premium_button(text="💳 Recharge",
-                                                   callback_data="cl_recharge")],
-                                [ui.premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                                [ui.premium_button(
+                                    text=f"💳 {ui.label(account, 'recharge')}",
+                                    callback_data="cl_recharge")],
+                                [ui.premium_button(
+                                    text=f"⬅️ {ui.label(account, 'back')}",
+                                    callback_data="cl_home")],
                             ]))
             await cq.answer()
 
@@ -386,11 +420,15 @@ class CloneApp:
             account = self.user_doc(cq.from_user)
             await self.show(cq.message, ui.balance_text(account),
                             InlineKeyboardMarkup(inline_keyboard=[
-                                [ui.premium_button(text="💳 Recharge",
-                                                   callback_data="cl_recharge"),
-                                 ui.premium_button(text="🔁 Transfer",
-                                                   callback_data="cl_transfer")],
-                                [ui.premium_button(text="⬅️ Back", callback_data="cl_more")],
+                                [ui.premium_button(
+                                    text=f"💳 {ui.label(account, 'recharge')}",
+                                    callback_data="cl_recharge"),
+                                 ui.premium_button(
+                                     text=f"🔁 {ui.label(account, 'transfer')}",
+                                     callback_data="cl_transfer")],
+                                [ui.premium_button(
+                                    text=f"⬅️ {ui.label(account, 'back')}",
+                                    callback_data="cl_more")],
                             ]))
             await cq.answer()
 
@@ -401,22 +439,23 @@ class CloneApp:
                             or DEFAULT_REFERRAL_PERCENT)
             await self.show(cq.message,
                             ui.refer_text(account, self.username, percent, account),
-                            ui.refer_markup(account, self.username))
+                            ui.refer_markup(account, self.username, account))
             await cq.answer()
 
         @dp.callback_query(F.data == "cl_support")
         async def cb_support(cq: CallbackQuery):
+            account = self.user_doc(cq.from_user)
             handle = str(self.settings().get("support") or "").lstrip("@")
             if not handle:
-                return await cq.answer("Support is not set yet.", show_alert=True)
+                return await cq.answer(ui._t(account, "support_not_set"), show_alert=True)
             await self.show(
                 cq.message,
-                "<h2>👨‍💻 Support</h2>"
-                f"<blockquote>Need help? Message us:<br>@{ui._esc(handle)}</blockquote>",
+                ui.support_text(account, handle),
                 InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="👨‍💻 Contact Support",
+                    [ui.premium_button(text=ui._t(account, "btn_contact_support"),
                                        url=f"https://t.me/{handle}")],
-                    [ui.premium_button(text="⬅️ Back", callback_data="cl_home")],
+                    [ui.premium_button(text=f"⬅️ {ui.label(account, 'back')}",
+                                       callback_data="cl_home")],
                 ]),
             )
             await cq.answer()
@@ -428,97 +467,117 @@ class CloneApp:
             account = self.user_doc(cq.from_user)
             await self.show(
                 cq.message,
-                "<h2>🔁 Transfer Balance</h2>"
-                "<blockquote>Send <b>user ID and amount</b> in one message, for example "
-                "<code>123456789 250</code>.<br>"
-                f"💰 <b>Your balance:</b> "
+                f"<h2>{ui._t(account, 'transfer_title')}</h2>"
+                "<blockquote>"
+                f"{ui._t(account, 'transfer_prompt')}<br>"
+                f"{ui._t(account, 'lbl_balance')} "
                 f"<code>{ui.display_money(account, account.get('balance'))}</code>"
                 "</blockquote>",
-                ui.ask_amount_markup("cl_more"),
+                ui.ask_amount_markup("cl_more", account),
             )
             await cq.answer()
 
         @dp.message(StateFilter(CloneStates.transfer))
         async def on_transfer(message: Message, state: FSMContext):
             await state.clear()
+            account = self.user_doc(message.from_user)
             parts = [p for p in re.split(r"[\s,]+", (message.text or "").strip()) if p]
             if len(parts) < 2 or not parts[0].isdigit():
                 return await message.answer(
-                    "<h2>⚠️ Wrong Format</h2><blockquote>Send <b>user ID and amount</b>, "
-                    "for example <code>123456789 250</code>.</blockquote>",
+                    f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                    f"<blockquote>{ui._t(account, 'alert_transfer_bad')}</blockquote>",
                     parse_mode="HTML",
-                    reply_markup=ui.ask_amount_markup("cl_more"),
+                    reply_markup=ui.ask_amount_markup("cl_more", account),
                 )
             target_id = int(parts[0])
             try:
                 amount = float(parts[1].replace("₹", "").replace(",", ""))
             except ValueError:
-                return await message.answer("❌ Send a valid amount.", parse_mode="HTML")
+                return await message.answer(
+                    f"<h2>{ui._t(account, 'wrong_format_title')}</h2>"
+                    f"<blockquote>{ui._t(account, 'bad_amount_short')}</blockquote>",
+                    parse_mode="HTML")
             ok, text = transfer_balance(self.users, message.from_user.id, target_id, amount)
             if ok:
                 try:
+                    receiver = (self.users.find_one({"_id": target_id})
+                                or {"_id": target_id})
                     await self.bot.send_message(
                         target_id,
-                        "<h2>💸 Balance Received</h2>"
-                        f"<blockquote>💰 <b>Amount:</b> <code>{money(amount)}</code><br>"
-                        f"👤 <b>From:</b> <code>{message.from_user.id}</code></blockquote>",
+                        f"<h2>{ui._t(receiver, 'balance_received_title')}</h2>"
+                        "<blockquote>"
+                        f"{ui._t(receiver, 'lbl_amount')} <code>{money(amount)}</code><br>"
+                        f"{ui._t(receiver, 'lbl_from')} "
+                        f"<code>{message.from_user.id}</code>"
+                        "</blockquote>",
                     )
                 except Exception:
                     pass
+            fresh = self.user_doc(message.from_user)
             await message.answer(
-                ("<h2>✅ Transfer Complete</h2>" if ok else "<h2>⚠️ Transfer Failed</h2>")
-                + f"<blockquote>{ui._esc(text)}</blockquote>",
+                f"<h2>{ui._t(fresh, 'transfer_ok_title' if ok else 'transfer_fail_title')}</h2>"
+                f"<blockquote>{ui._esc(text)}</blockquote>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="⬅️ More", callback_data="cl_more")],
+                    [ui.premium_button(text=f"⬅️ {ui.label(fresh, 'more')}",
+                                       callback_data="cl_more")],
                 ]),
             )
 
         @dp.callback_query(F.data == "cl_redeem")
         async def cb_redeem(cq: CallbackQuery, state: FSMContext):
             await state.set_state(CloneStates.redeem)
+            account = self.user_doc(cq.from_user)
             await self.show(
                 cq.message,
-                "<h2>🎟 Redeem Gift Code</h2>"
-                "<blockquote>Send your gift code and the amount is added to your wallet "
-                "instantly.</blockquote>",
-                ui.ask_amount_markup("cl_more"),
+                f"<h2>{ui._t(account, 'redeem_title')}</h2>"
+                f"<blockquote>{ui._t(account, 'redeem_prompt')}</blockquote>",
+                ui.ask_amount_markup("cl_more", account),
             )
             await cq.answer()
 
         @dp.message(StateFilter(CloneStates.redeem))
         async def on_redeem(message: Message, state: FSMContext):
             await state.clear()
+            account = self.user_doc(message.from_user)
             code = (message.text or "").strip()
             bonus = redeem_gift_code(self.users, self.settings_doc, message.from_user.id, code)
             if not bonus:
                 return await message.answer(
-                    "<h2>⚠️ Invalid Code</h2><blockquote>This gift code is not valid or "
-                    "was already used.</blockquote>",
+                    f"<h2>{ui._t(account, 'redeem_bad_title')}</h2>"
+                    f"<blockquote>{ui._t(account, 'redeem_bad_body')}</blockquote>",
                     parse_mode="HTML",
-                    reply_markup=ui.ask_amount_markup("cl_more"),
+                    reply_markup=ui.ask_amount_markup("cl_more", account),
                 )
             account = self.user_doc(message.from_user)
             await message.answer(
-                "<h2>🎉 Code Redeemed</h2>"
-                f"<blockquote>💰 <b>Added:</b> <code>{money(bonus)}</code><br>"
-                f"💳 <b>Balance:</b> "
-                f"<code>{ui.display_money(account, account.get('balance'))}</code></blockquote>",
+                f"<h2>{ui._t(account, 'redeem_ok_title')}</h2>"
+                "<blockquote>"
+                f"{ui._t(account, 'lbl_added')} <code>{money(bonus)}</code><br>"
+                f"{ui._t(account, 'lbl_balance')} "
+                f"<code>{ui.display_money(account, account.get('balance'))}</code>"
+                "</blockquote>",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="⬅️ More", callback_data="cl_more")],
+                    [ui.premium_button(text=f"⬅️ {ui.label(account, 'more')}",
+                                       callback_data="cl_more")],
                 ]),
             )
 
         @dp.callback_query(F.data == "cl_history")
         async def cb_history(cq: CallbackQuery):
-            await self.show(cq.message, self.history_text(cq.from_user.id),
+            account = self.user_doc(cq.from_user)
+            await self.show(cq.message, self.history_text(cq.from_user.id, account),
                             InlineKeyboardMarkup(inline_keyboard=[
-                                [ui.premium_button(text="📦 My Orders",
-                                                   callback_data="cl_orders"),
-                                 ui.premium_button(text="💳 Recharges",
-                                                   callback_data="cl_deposits")],
-                                [ui.premium_button(text="⬅️ Back", callback_data="cl_more")],
+                                [ui.premium_button(
+                                    text=ui._t(account, "btn_orders"),
+                                    callback_data="cl_orders"),
+                                 ui.premium_button(
+                                     text=ui._t(account, "btn_deposits"),
+                                     callback_data="cl_deposits")],
+                                [ui.premium_button(
+                                    text=f"⬅️ {ui.label(account, 'back')}",
+                                    callback_data="cl_more")],
                             ]))
             await cq.answer()
 
@@ -535,11 +594,13 @@ class CloneApp:
                     f"{ui._esc(str(doc.get('method') or '').upper())} · "
                     f"{ui._esc(status.title())}"
                 )
-            text = ("<h2>💳 Recharge History</h2><blockquote>"
-                    + ("<br>".join(lines) if lines else "No recharges yet.")
+            account = self.user_doc(cq.from_user)
+            text = (f"<h2>{ui._t(account, 'deposits_title')}</h2><blockquote>"
+                    + ("<br>".join(lines) if lines else ui._t(account, "deposits_empty"))
                     + "</blockquote>")
             await self.show(cq.message, text, InlineKeyboardMarkup(inline_keyboard=[
-                [ui.premium_button(text="⬅️ History", callback_data="cl_history")],
+                [ui.premium_button(text=f"⬅️ {ui.label(account, 'history')}",
+                                   callback_data="cl_history")],
             ]))
             await cq.answer()
 
@@ -553,36 +614,44 @@ class CloneApp:
                          f"+{str(doc.get('number') or '').lstrip('+')[-4:]}")
                 rows.append([ui.premium_button(text=label,
                                                callback_data=f"cl_order:{doc.get('_id')}")])
-            rows.append([ui.premium_button(text="⬅️ History", callback_data="cl_history")])
-            text = ("<h2>📦 My Orders</h2><blockquote>Open an order to get its code "
-                    "again.</blockquote>" if docs else
-                    "<h2>📦 My Orders</h2><blockquote>You have no orders yet.</blockquote>")
+            account = self.user_doc(cq.from_user)
+            rows.append([ui.premium_button(text=f"⬅️ {ui.label(account, 'history')}",
+                                           callback_data="cl_history")])
+            text = (f"<h2>{ui._t(account, 'orders_title')}</h2>"
+                    f"<blockquote>{ui._t(account, 'orders_hint')}</blockquote>" if docs else
+                    f"<h2>{ui._t(account, 'orders_title')}</h2>"
+                    f"<blockquote>{ui._t(account, 'orders_empty')}</blockquote>")
             await self.show(cq.message, text, InlineKeyboardMarkup(inline_keyboard=rows))
             await cq.answer()
 
         @dp.callback_query(F.data.startswith("cl_order:"))
         async def cb_order(cq: CallbackQuery):
+            account = self.user_doc(cq.from_user)
             order = self.orders.find_one({"_id": cq.data.split(":", 1)[1]})
             if not order or str(order.get("user_id")) != str(cq.from_user.id):
-                return await cq.answer("Order not found.", show_alert=True)
+                return await cq.answer(ui._t(account, "order_not_found"), show_alert=True)
             created = order.get("created_at")
             created_txt = (created.strftime("%d %b %Y, %H:%M UTC")
                            if hasattr(created, "strftime") else "—")
-            code_line = (f"<br>💬 <b>Code:</b> <code>{ui._esc(order.get('code'))}</code>"
+            code_line = (f"<br>{ui._t(account, 'lbl_code')} "
+                         f"<code>{ui._esc(order.get('code'))}</code>"
                          if order.get("code") else "")
             await self.show(
                 cq.message,
-                "<h2>📦 Order</h2>"
+                f"<h2>{ui._t(account, 'order_title')}</h2>"
                 "<blockquote>"
-                f"🌍 <b>Country:</b> {ui._esc(order.get('country'))}<br>"
-                f"📞 <b>Number:</b> <code>+{ui._esc(str(order.get('number')).lstrip('+'))}</code><br>"
-                f"🏷️ <b>Price:</b> <code>{money(order.get('price'))}</code>{code_line}<br>"
-                f"🗓 <b>Date:</b> {created_txt}"
+                f"{ui._t(account, 'lbl_country')} {ui._esc(order.get('country'))}<br>"
+                f"{ui._t(account, 'lbl_number')} "
+                f"<code>+{ui._esc(str(order.get('number')).lstrip('+'))}</code><br>"
+                f"{ui._t(account, 'lbl_price')} "
+                f"<code>{ui.display_money(account, order.get('price'))}</code>{code_line}<br>"
+                f"{ui._t(account, 'lbl_date')} {created_txt}"
                 "</blockquote>",
                 InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="📩 Get Code",
+                    [ui.premium_button(text=ui._t(account, "btn_get_code"),
                                        callback_data=f"cl_code:{order.get('_id')}")],
-                    [ui.premium_button(text="⬅️ My Orders", callback_data="cl_orders")],
+                    [ui.premium_button(text=f"⬅️ {ui._t(account, 'btn_orders')}",
+                                       callback_data="cl_orders")],
                 ]),
             )
             await cq.answer()
@@ -593,21 +662,25 @@ class CloneApp:
         register_admin_handlers(self, dp, show_home)
 
     # ===================== history helper =====================
-    def history_text(self, user_id: int) -> str:
+    def history_text(self, user_id: int, account: dict | None = None) -> str:
+        account = account if account is not None else (
+            self.users.find_one({"_id": user_id}) or {"_id": user_id})
         orders = list(self.orders.find({"user_id": user_id}))
         deposits = list(self.deposits.find({"user_id": user_id}))
         approved = [d for d in deposits if str(d.get("status")) == "approved"]
         spent = sum(float(o.get("price") or 0) for o in orders)
         added = sum(float(d.get("amount") or 0) for d in approved)
         return (
-            "<h2>📑 My History</h2>"
+            f"<h2>{ui._t(account, 'history_title')}</h2>"
             "<blockquote>"
-            f"📦 <b>Orders:</b> <code>{len(orders)}</code> · "
-            f"🛍 <b>Spent:</b> <code>{money(spent)}</code><br>"
-            f"💳 <b>Recharges:</b> <code>{len(approved)}</code> · "
-            f"💰 <b>Added:</b> <code>{money(added)}</code>"
+            f"{ui._t(account, 'lbl_orders')} <code>{len(orders)}</code> · "
+            f"{ui._t(account, 'lbl_spent')} "
+            f"<code>{ui.display_money(account, spent)}</code><br>"
+            f"{ui._t(account, 'lbl_recharges')} <code>{len(approved)}</code> · "
+            f"{ui._t(account, 'lbl_added')} "
+            f"<code>{ui.display_money(account, added)}</code>"
             "</blockquote>"
-            "<p>👇 <i>Open a list:</i></p>"
+            f"<p>👇 <i>{ui._t(account, 'history_open')}</i></p>"
         )
 
     # ===================== buy flow =====================
@@ -615,21 +688,25 @@ class CloneApp:
         @dp.callback_query(F.data == "cl_buy")
         async def cb_buy(cq: CallbackQuery):
             if self.settings().get("maintenance"):
-                return await cq.answer("🛠 The shop is in maintenance. Please try later.",
-                                       show_alert=True)
+                return await cq.answer(
+                    ui._t(self.user_doc(cq.from_user), "alert_maintenance"),
+                    show_alert=True)
             await cq.answer()
             await self.render_servers(cq.message, cq.from_user)
 
         # ---------- server 1 (store accounts) ----------
         @dp.callback_query(F.data == "cl_srv_off:1")
         async def cb_s1_off(cq: CallbackQuery):
-            await cq.answer("⚠️ Server 1 is under maintenance or temporarily disabled "
-                            "by the admin.", show_alert=True)
+            account = self.user_doc(cq.from_user)
+            await cq.answer(ui._t(account, "alert_server_off",
+                                  server=ui.server_title(1, account)), show_alert=True)
 
         @dp.callback_query(F.data == "cl_srv:1")
         async def cb_s1(cq: CallbackQuery):
+            account = self.user_doc(cq.from_user)
             if not self.server1_active():
-                return await cq.answer("⚠️ Server 1 is under maintenance right now.",
+                return await cq.answer(ui._t(account, "alert_server_off",
+                                             server=ui.server_title(1, account)),
                                        show_alert=True)
             await cq.answer()
             await self.render_server1(cq.message, cq.from_user, 0)
@@ -646,15 +723,16 @@ class CloneApp:
         @dp.callback_query(F.data.startswith("cl_s1c:"))
         async def cb_s1_country(cq: CallbackQuery):
             country = cq.data.split(":", 1)[1]
+            account = self.user_doc(cq.from_user)
             if not self.server1_active():
-                return await cq.answer("⚠️ Server 1 is under maintenance right now.",
+                return await cq.answer(ui._t(account, "alert_server_off",
+                                             server=ui.server_title(1, account)),
                                        show_alert=True)
             rows = await asyncio.to_thread(self.server1_rows)
             row = next((r for r in rows if r["name"].lower() == country.lower()), None)
             if not row:
-                return await cq.answer("This country is not available right now.",
+                return await cq.answer(ui._t(account, "alert_country_missing"),
                                        show_alert=True)
-            account = self.user_doc(cq.from_user)
             enough = float(account.get("balance") or 0) >= row["price"]
             await self.show(cq.message, ui.confirm_text(row, account, server=1),
                             ui.confirm_markup(row["name"], row["price"], enough,
@@ -683,15 +761,15 @@ class CloneApp:
         @dp.callback_query(F.data.startswith("cl_c:"))
         async def cb_country(cq: CallbackQuery):
             code = cq.data.split(":", 1)[1].upper()
+            account = self.user_doc(cq.from_user)
             rows = await self.load_countries(cq)
             if rows is None:
                 return await cq.answer(
                     self.public_reason("no stock", cq.from_user.id), show_alert=True)
             row = next((r for r in rows if r["code"] == code), None)
             if not row:
-                return await cq.answer("This country is not available right now.",
+                return await cq.answer(ui._t(account, "alert_country_missing"),
                                        show_alert=True)
-            account = self.user_doc(cq.from_user)
             enough = float(account.get("balance") or 0) >= row["price"]
             await self.show(cq.message, ui.confirm_text(row, account, server=2),
                             ui.confirm_markup(code, row["price"], enough, account,
@@ -701,8 +779,10 @@ class CloneApp:
         @dp.callback_query(F.data.startswith("cl_go:"))
         async def cb_go(cq: CallbackQuery):
             code = cq.data.split(":", 1)[1].upper()
+            account = self.user_doc(cq.from_user)
             if self.settings().get("maintenance"):
-                return await cq.answer("🛠 The shop is in maintenance.", show_alert=True)
+                return await cq.answer(ui._t(account, "alert_maintenance"),
+                                       show_alert=True)
             user_id = cq.from_user.id
             rows = await self.load_countries(cq)
             if rows is None:
@@ -710,21 +790,20 @@ class CloneApp:
                     self.public_reason("no stock", cq.from_user.id), show_alert=True)
             row = next((r for r in rows if r["code"] == code), None)
             if not row:
-                return await cq.answer("This country is not available right now.",
+                return await cq.answer(ui._t(account, "alert_country_missing"),
                                        show_alert=True)
-            account = self.user_doc(cq.from_user)
             price = float(row["price"])
             if float(account.get("balance") or 0) < price:
-                return await cq.answer("❌ Balance too low — please recharge first.",
+                return await cq.answer(ui._t(account, "alert_low_balance"),
                                        show_alert=True)
-            await cq.answer("⏳ Getting your number…")
+            await cq.answer(ui._t(account, "code_checking"))
 
             debit = self.users.update_one(
                 {"_id": user_id, "balance": {"$gte": price}},
                 {"$inc": {"balance": -price}},
             )
             if not getattr(debit, "modified_count", 0):
-                return await cq.answer("❌ Balance too low — please recharge first.",
+                return await cq.answer(ui._t(account, "alert_low_balance"),
                                        show_alert=True)
             try:
                 payload = await asyncio.to_thread(api_buy, self.endpoint(),
@@ -744,7 +823,7 @@ class CloneApp:
             number = str(payload.get("Number") or "").strip()
             if not number:
                 self.users.update_one({"_id": user_id}, {"$inc": {"balance": price}})
-                return await cq.answer("❌ Purchase failed — contact support.",
+                return await cq.answer(ui._t(account, "alert_purchase_failed"),
                                        show_alert=True)
 
             final_price = api_price_inr(payload.get("price"), self.markup()) or price
@@ -772,20 +851,14 @@ class CloneApp:
 
             await self.show(
                 cq.message,
-                "<h2>✅ Number Purchased</h2>"
-                "<blockquote>"
-                f"🌍 <b>Country:</b> {ui._esc(row['name'])}<br>"
-                f"📞 <b>Number:</b> <code>+{ui._esc(number.lstrip('+'))}</code><br>"
-                f"🏷️ <b>Price Paid:</b> <code>{money(final_price)}</code><br>"
-                f"💰 <b>Balance:</b> <code>{ui.display_money(fresh, fresh.get('balance'))}</code>"
-                "</blockquote>"
-                "<p>👇 <i>Log in to Telegram with this number, then tap Get Code:</i></p>",
+                ui.bought_text(fresh, row, number, final_price, server=2),
                 InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="📩 Get Code",
+                    [ui.premium_button(text=ui._t(fresh, "btn_get_code"),
                                        callback_data=f"cl_code:{order['_id']}"),
-                     ui.premium_button(text="📋 Copy Number",
+                     ui.premium_button(text=ui._t(fresh, "btn_copy_number"),
                                        copy_text=CopyTextButton(text=f"+{number.lstrip('+')}"))],
-                    [ui.premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                    [ui.premium_button(text=ui._t(fresh, "btn_menu"),
+                                       callback_data="cl_home")],
                 ]),
             )
             await self.notify_owner(
@@ -802,20 +875,19 @@ class CloneApp:
         @dp.callback_query(F.data.startswith("cl_code:"))
         async def cb_code(cq: CallbackQuery):
             order_id = cq.data.split(":", 1)[1]
+            account = self.user_doc(cq.from_user)
             order = self.orders.find_one({"_id": order_id})
             if not order or str(order.get("user_id")) != str(cq.from_user.id):
-                return await cq.answer("Order not found.", show_alert=True)
-            await cq.answer("🔄 Checking for the code…")
+                return await cq.answer(ui._t(account, "order_not_found"), show_alert=True)
+            await cq.answer(ui._t(account, "code_checking"))
             if str(order.get("server") or "") == "s1":
                 # Server 1: the code is read from the account's own session
                 result = await s1_stock.fetch_code(self.db, str(order["number"]))
                 code = str(result.get("code") or "").strip()
                 password = str(result.get("password") or "None").strip()
                 if not code:
-                    return await cq.answer(
-                        "⏳ The code has not arrived yet. Please try again in a moment.",
-                        show_alert=True,
-                    )
+                    return await cq.answer(ui._t(account, "code_wait_short"),
+                                           show_alert=True)
             else:
                 try:
                     payload = await asyncio.to_thread(
@@ -823,32 +895,26 @@ class CloneApp:
                         f"+{str(order['number']).lstrip('+')}",
                     )
                 except ApiError:
-                    return await cq.answer(
-                        "⏳ The code has not arrived yet. Please try again in a moment.",
-                        show_alert=True,
-                    )
+                    return await cq.answer(ui._t(account, "code_wait_short"),
+                                           show_alert=True)
                 code = str(payload.get("code") or "").strip()
                 password = str(payload.get("pass") or payload.get("password") or "None").strip()
             if not code:
-                return await cq.answer("⏳ The code has not arrived yet.", show_alert=True)
+                return await cq.answer(ui._t(account, "code_wait"), show_alert=True)
             self.orders.update_one({"_id": order_id},
                                    {"$set": {"code": code, "code_at": ui_time()}})
             await self.show(
                 cq.message,
-                "<h2>✅ Code Received</h2>"
-                "<blockquote>"
-                f"📞 <b>Number:</b> <code>+{ui._esc(str(order['number']).lstrip('+'))}</code><br>"
-                f"💬 <b>Code:</b> <code>{ui._esc(code)}</code><br>"
-                f"🔐 <b>2FA Password:</b> <code>{ui._esc(password)}</code>"
-                "</blockquote>",
+                ui.code_text(account, order["number"], code, password),
                 InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="📋 Copy Code",
+                    [ui.premium_button(text=ui._t(account, "btn_copy_code"),
                                        copy_text=CopyTextButton(text=code)),
-                     ui.premium_button(text="📋 Copy 2FA",
+                     ui.premium_button(text=ui._t(account, "btn_copy_2fa"),
                                        copy_text=CopyTextButton(text=password))],
-                    [ui.premium_button(text="🔄 Get New Code",
+                    [ui.premium_button(text=ui._t(account, "btn_get_new_code"),
                                        callback_data=f"cl_code:{order_id}")],
-                    [ui.premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                    [ui.premium_button(text=ui._t(account, "btn_menu"),
+                                       callback_data="cl_home")],
                 ]),
             )
             repeat = bool(order.get("public_logged"))
@@ -877,7 +943,8 @@ class CloneApp:
                                            self.api_key(), self.markup())
         except ApiError as exc:
             await self.alert_owner(str(exc))
-            await cq.answer(self.public_reason(str(exc), cq.from_user.id), show_alert=True)
+            await cq.answer(ui._t(self.user_doc(cq.from_user), "alert_busy"),
+                            show_alert=True)
             return None
 
     async def render_countries(self, target, from_user, page: int) -> None:
@@ -886,28 +953,29 @@ class CloneApp:
                                            self.api_key(), self.markup())
         except ApiError as exc:
             await self.alert_owner(str(exc))
+            account = self.user_doc(from_user)
             return await self.show(
                 target,
-                "<h2>⚠️ Service Busy</h2>"
-                "<blockquote>The shop is temporarily unavailable. Please try again in a "
-                "few minutes or contact the admin.</blockquote>",
+                f"<h2>{ui._t(account, 'alert_busy')}</h2>",
                 InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="🔄 Try Again", callback_data="cl_buy"),
-                     ui.premium_button(text="⬅️ Menu", callback_data="cl_home")],
-                ]),
-            )
-        if not rows:
-            return await self.show(
-                target,
-                "<h2>📭 Out of Stock</h2>"
-                "<blockquote>No country is available right now. Please try again later."
-                "</blockquote>",
-                InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="🔄 Refresh", callback_data="cl_buy")],
-                    [ui.premium_button(text="⬅️ Menu", callback_data="cl_home")],
+                    [ui.premium_button(text=ui._t(account, "btn_try_again"),
+                                       callback_data="cl_buy"),
+                     ui.premium_button(text=ui._t(account, "btn_menu"),
+                                       callback_data="cl_home")],
                 ]),
             )
         account = self.user_doc(from_user)
+        if not rows:
+            return await self.show(
+                target,
+                ui.out_of_stock_text(account),
+                InlineKeyboardMarkup(inline_keyboard=[
+                    [ui.premium_button(text=ui._t(account, "btn_refresh"),
+                                       callback_data="cl_buy")],
+                    [ui.premium_button(text=ui._t(account, "btn_menu"),
+                                       callback_data="cl_home")],
+                ]),
+            )
         pages = max(1, (len(rows) + ui.COUNTRY_PAGE - 1) // ui.COUNTRY_PAGE)
         page = max(0, min(page, pages - 1))
         await self.show(target, ui.buy_text(rows, page, account),
@@ -919,21 +987,24 @@ class CloneApp:
         """Server picker — Server 1 follows the main bot's switch live."""
         account = self.user_doc(from_user)
         active = self.server1_active()
-        await self.show(target, ui.servers_text(active, account), ui.servers_markup(active))
+        await self.show(target, ui.servers_text(active, account),
+                        ui.servers_markup(active, account))
 
     async def render_server1(self, target, from_user, page: int) -> None:
         account = self.user_doc(from_user)
         if not self.server1_active():
-            return await self.show(target, ui.server_off_text(1), ui.servers_markup(False))
+            return await self.show(target, ui.server_off_text(1, account),
+                                   ui.servers_markup(False, account))
         rows = await asyncio.to_thread(self.server1_rows)
         if not rows:
             return await self.show(
                 target,
-                "<h2>📭 Out of Stock</h2>"
-                "<blockquote>No country is stocked on Server 1 right now.</blockquote>",
+                ui.out_of_stock_text(account, server1=True),
                 InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text="🔄 Refresh", callback_data="cl_srv:1")],
-                    [ui.premium_button(text="⬅️ Servers", callback_data="cl_buy")],
+                    [ui.premium_button(text=ui._t(account, "btn_refresh"),
+                                       callback_data="cl_srv:1")],
+                    [ui.premium_button(text=ui._t(account, "btn_servers"),
+                                       callback_data="cl_buy")],
                 ]),
             )
         pages = max(1, (len(rows) + ui.COUNTRY_PAGE - 1) // ui.COUNTRY_PAGE)
@@ -942,40 +1013,87 @@ class CloneApp:
                         ui.countries_markup(rows, page, account, server=1))
 
     async def buy_server1(self, cq: CallbackQuery, country: str) -> None:
-        """Charge the clone wallet and hand over one store account."""
+        """Server 1 sale — the buyer's wallet **and** the owner's store wallet.
+
+        Price = store price + this clone's Server 1 profit (for example
+        ``₹100 + 20% = ₹120``). The buyer pays ``₹120`` from his clone wallet,
+        ``₹100`` leaves the **clone owner's main store wallet** (that is what the
+        store charges for the account) and ``₹20`` stays with the owner.
+
+        When the owner's main store wallet cannot cover the store price the sale
+        fails: the buyer's money is left untouched, he sees a short “purchase
+        failed, contact support”, and the owner is alerted. Nothing is ever sold
+        silently.
+        """
         user_id = cq.from_user.id
+        account = self.user_doc(cq.from_user)
         if self.settings().get("maintenance"):
-            return await cq.answer("🛠 The shop is in maintenance.", show_alert=True)
+            return await cq.answer(ui._t(account, "alert_maintenance"), show_alert=True)
         if not self.server1_active():
-            return await cq.answer("⚠️ Server 1 is under maintenance right now.",
+            return await cq.answer(ui._t(account, "alert_server_off",
+                                         server=ui.server_title(1, account)),
                                    show_alert=True)
         rows = await asyncio.to_thread(self.server1_rows)
         row = next((r for r in rows if r["name"].lower() == str(country).lower()), None)
         if not row:
-            return await cq.answer("This country is sold out right now.", show_alert=True)
-        price = float(row["price"])
+            return await cq.answer(ui._t(account, "alert_country_missing"),
+                                   show_alert=True)
+
+        price, store_price = self.server1_price(row)
+        if float(account.get("balance") or 0) < price:
+            return await cq.answer(ui._t(account, "alert_low_balance"), show_alert=True)
+
+        await cq.answer(ui._t(account, "code_checking"))
+
+        # 1) the store's own price comes out of the owner's main store wallet
+        if not main_store_debit(self.db, self.owner_id, store_price):
+            logger.warning("clone %s server1 sale failed: owner store balance low",
+                           self.slot)
+            await self.notify_owner(
+                "<h2>⚠️ Server 1 Sale Failed</h2>"
+                "<blockquote>"
+                f"👤 <b>Buyer:</b> <code>{user_id}</code><br>"
+                f"🌍 <b>Country:</b> {ui._esc(row['name'])}<br>"
+                f"🏷 <b>Store price:</b> <code>{money(store_price)}</code><br>"
+                f"💰 <b>Your store balance:</b> "
+                f"<code>{money(self.owner_store_balance())}</code>"
+                "</blockquote>"
+                "<p>Recharge your <b>main store</b> wallet to keep Server 1 selling. "
+                "The buyer was not charged.</p>"
+            )
+            return await cq.answer(ui._t(account, "alert_purchase_failed"),
+                                   show_alert=True)
+
+        # 2) the buyer pays his own price from his clone wallet
         debit = self.users.update_one(
             {"_id": user_id, "balance": {"$gte": price}},
             {"$inc": {"balance": -price}},
         )
         if not getattr(debit, "modified_count", 0):
-            return await cq.answer("❌ Balance too low — please recharge first.",
-                                   show_alert=True)
-        await cq.answer("⏳ Reserving your account…")
+            main_store_credit(self.db, self.owner_id, store_price)   # full rollback
+            logger.warning("clone %s server1 sale failed: buyer wallet changed",
+                           self.slot)
+            return await cq.answer(ui._t(account, "alert_low_balance"), show_alert=True)
+
+        # 3) claim one account — always give the money back when there is none
         number_doc = await asyncio.to_thread(s1_stock.claim_number, self.db, row["name"])
         if not number_doc:
             self.users.update_one({"_id": user_id}, {"$inc": {"balance": price}})
+            main_store_credit(self.db, self.owner_id, store_price)
+            logger.warning("clone %s server1 sale failed: no unused number",
+                           self.slot)
             await self.notify_owner(
                 "<h2>⚠️ Server 1 Sale Failed</h2>"
                 "<blockquote>"
                 f"👤 <code>{user_id}</code><br>"
                 f"🌍 {ui._esc(row['name'])}<br>"
                 "💬 No unused number left — add more with <code>/add</code>."
-                "</blockquote><p>The balance was refunded automatically.</p>"
+                "</blockquote><p>Everything was refunded automatically.</p>"
             )
-            return await cq.answer("⚠️ Just sold out — your balance was refunded.",
-                                   show_alert=True)
+            return await cq.answer(ui._t(account, "alert_sold_out"), show_alert=True)
+
         number = str(number_doc.get("number") or "").strip()
+        profit = round(price - store_price, 2)
         fresh = self.users.find_one({"_id": user_id}) or {}
         order = {
             "_id": f"{self.slot}-{int(time.time() * 1000)}",
@@ -985,8 +1103,11 @@ class CloneApp:
             "country_code": row["name"],
             "number": number,
             "price": price,
+            "store_price": store_price,
+            "profit": profit,
             "status": "purchased",
             "server": "s1",
+            "settled_from": "owner_main_store",
             "created_at": ui_time(),
             "public_logged": False,
             "source": "clone",
@@ -998,20 +1119,14 @@ class CloneApp:
 
         await self.show(
             cq.message,
-            "<h2>✅ Number Purchased — Server 1 (Main Server)</h2>"
-            "<blockquote>"
-            f"🌍 <b>Country:</b> {ui._esc(row['name'])}<br>"
-            f"📞 <b>Number:</b> <code>+{ui._esc(number.lstrip('+'))}</code><br>"
-            f"🏷️ <b>Price Paid:</b> <code>{money(price)}</code><br>"
-            f"💰 <b>Balance:</b> <code>{ui.display_money(fresh, fresh.get('balance'))}</code>"
-            "</blockquote>"
-            "<p>👇 <i>Log in to Telegram with this number, then tap Get Code:</i></p>",
+            ui.bought_text(fresh, row, number, price, server=1),
             InlineKeyboardMarkup(inline_keyboard=[
-                [ui.premium_button(text="📩 Get Code",
+                [ui.premium_button(text=ui._t(fresh, "btn_get_code"),
                                    callback_data=f"cl_code:{order['_id']}"),
-                 ui.premium_button(text="📋 Copy Number",
+                 ui.premium_button(text=ui._t(fresh, "btn_copy_number"),
                                    copy_text=CopyTextButton(text=f"+{number.lstrip('+')}"))],
-                [ui.premium_button(text="⬅️ Servers", callback_data="cl_buy")],
+                [ui.premium_button(text=ui._t(fresh, "btn_servers"),
+                                   callback_data="cl_buy")],
             ]),
         )
         await self.notify_owner(
@@ -1021,7 +1136,12 @@ class CloneApp:
             f"<code>{user_id}</code><br>"
             f"🌍 <b>Country:</b> {ui._esc(order['country'])}<br>"
             f"📞 <b>Number:</b> <code>+{ui._esc(number.lstrip('+'))}</code><br>"
-            f"🏷️ <b>Price:</b> <code>{money(price)}</code>"
+            f"🏷️ <b>Buyer paid:</b> <code>{money(price)}</code><br>"
+            f"🏪 <b>Charged from your store wallet:</b> "
+            f"<code>{money(store_price)}</code><br>"
+            f"📈 <b>Your profit:</b> <code>{money(profit)}</code><br>"
+            f"💰 <b>Store balance now:</b> "
+            f"<code>{money(self.owner_store_balance())}</code>"
             "</blockquote>"
         )
 
