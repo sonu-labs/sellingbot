@@ -39,11 +39,12 @@ import clone_core  # noqa: E402
 import clone_flows  # noqa: E402
 import clone_pay  # noqa: E402
 import clone_s1  # noqa: E402
+import clone_sales  # noqa: E402
 import clone_ui  # noqa: E402
 import developer_api  # noqa: E402
 
 CLONE_MODULES = ("clone.py", "clone_core.py", "clone_pay.py", "clone_ui.py",
-                 "clone_app.py", "clone_flows.py", "clone_i18n.py")
+                 "clone_app.py", "clone_flows.py", "clone_i18n.py", "clone_sales.py")
 
 
 def source(name: str = "clone.py") -> str:
@@ -662,14 +663,18 @@ class PaymentTests(unittest.TestCase):
         self.col = _Col()
 
     def test_every_requested_gateway_exists_with_a_guide(self):
-        for provider in ("fampay", "upi_gateway", "binance", "oxapay",
-                         "manual_upi"):
+        for provider in ("fampay", "binance", "oxapay", "manual_upi"):
             spec = clone_pay.PROVIDERS[provider]
             self.assertTrue(spec["guide"].startswith("<h2>"), provider)
             self.assertGreater(len(spec["guide"]), 200, provider)
             self.assertTrue(spec["fields"], provider)
         # FamPay is the provider the owner named explicitly.
         self.assertIn("fampay.rulebreaker.cc", clone_pay.PROVIDERS["fampay"]["guide"])
+        # The UPI Gateway (jackdev) was removed on request — no field, no card.
+        self.assertNotIn("upi_gateway", clone_pay.PROVIDERS)
+        self.assertNotIn("upi_gateway", clone_pay.PROVIDER_ORDER)
+        self.assertNotIn("upi_gateway_key", clone_pay.FIELD_META)
+        self.assertNotIn("upi_gateway_key", clone.clone_settings(self.col))
 
     def test_a_provider_is_ready_only_when_required_fields_are_set(self):
         cfg = clone.clone_settings(self.col)
@@ -686,7 +691,8 @@ class PaymentTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             clone_pay.set_payment_field(self.col, "fampay_upi", "not-a-upi")
         with self.assertRaises(ValueError):
-            clone_pay.set_payment_field(self.col, "upi_gateway_url", "nope")
+            clone_pay.set_payment_field(self.col, "upi_gateway_url", "https://x")
+        self.assertNotIn("upi_gateway_url", clone.clone_settings(self.col))
         with self.assertRaises(ValueError):
             clone_pay.set_payment_field(self.col, "binance_key", "short")
         # a QR is stored as a Telegram file id, never as digits-only
@@ -1353,10 +1359,10 @@ class CloneI18nTests(unittest.TestCase):
                 clone_ui.refer_text(account, "my_bot", 2, account),
                 clone_ui.settings_text(account),
                 clone_ui.recharge_text({"min_deposit": 50},
-                                       ["fampay", "upi_gateway", "binance",
-                                        "oxapay", "manual_upi"], account),
+                                       ["fampay", "binance", "oxapay",
+                                        "manual_upi"], account),
                 " ".join(b.text for row in clone_ui.recharge_markup(
-                    ["fampay", "upi_gateway", "binance", "oxapay", "manual_upi"],
+                    ["fampay", "binance", "oxapay", "manual_upi"],
                     account).inline_keyboard for b in row),
                 clone_ui.fampay_pay_text({"fampay_upi": "a@fam"}, account),
                 clone_ui.binance_pay_text({}, account),
@@ -1685,3 +1691,175 @@ class MainBotMenuLabelTests(unittest.TestCase):
         restore = src[src.index("async def restore_all("):]
         restore = restore[:restore.index("# ====", 10)]
         self.assertNotIn("clone_creation_open", restore)
+
+
+# ==========================================================================
+#  Round 18 — Buy Now on the purchase card, the store's sales log, history
+# ==========================================================================
+class _FakeBot:
+    """Records every outgoing message; can be told to fail once."""
+
+    def __init__(self, fail_times=0):
+        self.sent = []
+        self.fail_times = fail_times
+
+    async def send_message(self, chat_id, text, **kwargs):
+        if self.fail_times:
+            self.fail_times -= 1
+            raise RuntimeError("telegram hiccup")
+        self.sent.append((chat_id, text, kwargs))
+
+
+class CloneSaleLogTests(unittest.TestCase):
+    def setUp(self):
+        self.db = _Db()
+
+    def _sale(self, **overrides):
+        args = dict(owner_id=77, slot=1, bot_username="my_store_bot", buyer_id=555,
+                    buyer_name="buyer", country="India", country_code="IN",
+                    number="+919700000001", price=120.0, server=2, code="123456",
+                    buyer_balance=480.0)
+        args.update(overrides)
+        return clone_sales.record(self.db, **args)
+
+    # ---------- clone side ----------
+    def test_a_clone_sale_is_written_once_with_the_store_fields(self):
+        sale_id = self._sale()
+        self.assertTrue(sale_id)
+        doc = self.db[clone_sales.COLLECTION].find_one({"_id": sale_id})
+        self.assertEqual(doc["owner_id"], 77)
+        self.assertEqual(doc["source"], "clone")
+        self.assertEqual(doc["bot_username"], "my_store_bot")
+        self.assertEqual(doc["price"], 120.0)
+        self.assertFalse(doc["sales_sent"])
+
+    def test_the_owner_sees_his_own_sales_only(self):
+        self._sale(owner_id=77)
+        self._sale(owner_id=88, buyer_id=999)
+        mine = clone_sales.sales_for_owner(self.db, 77)
+        self.assertEqual(len(mine), 1)
+        self.assertEqual(str(mine[0]["owner_id"]), "77")
+        self.assertEqual(len(clone_sales.sales_for_owner(self.db, 88)), 1)
+        self.assertEqual(clone_sales.sales_for_owner(self.db, 1234), [])
+
+    def test_a_broken_database_never_blocks_a_sale(self):
+        class _Broken:
+            def __getitem__(self, name):
+                raise RuntimeError("mongo down")
+
+        self.assertIsNone(clone_sales.record(
+            _Broken(), owner_id=1, slot=1, bot_username="b", buyer_id=2, price=10))
+        self.assertEqual(clone_sales.sales_for_owner(_Broken(), 1), [])
+
+    def test_the_purchase_card_has_a_buy_now_button(self):
+        markup = clone_ui.bought_markup(
+            {"language": "en"}, handle="@my_store_bot", code_id="o-1",
+            number="+919700000001", back_cb="cl_home", back_key="btn_menu")
+        labels = [b.text for row in markup.inline_keyboard for b in row]
+        self.assertIn("• Buy Now •", labels)
+        buy = next(b for row in markup.inline_keyboard for b in row
+                   if b.text == "• Buy Now •")
+        self.assertEqual(buy.url, "https://t.me/my_store_bot?start=starting")
+        # code + copy + buy + back: the clone's own username, never the store's
+        self.assertIn("Get Code", " ".join(labels))
+        self.assertNotIn("TGAStore1Bot", buy.url)
+        self.assertNotIn("TGAForu", buy.url)
+
+    def test_both_servers_show_the_buy_now_button(self):
+        for server, back_cb in ((1, "cl_buy"), (2, "cl_home")):
+            markup = clone_ui.bought_markup({"language": "en"}, handle="shop_bot",
+                                            code_id="o", number="919700000001",
+                                            back_cb=back_cb, server=server)
+            urls = [b.url for row in markup.inline_keyboard for b in row if b.url]
+            self.assertEqual(urls, ["https://t.me/shop_bot?start=starting"], server)
+            backs = [b.callback_data for row in markup.inline_keyboard for b in row
+                     if b.callback_data]
+            self.assertIn(back_cb, backs, server)
+
+    def test_a_missing_username_never_breaks_the_card(self):
+        markup = clone_ui.bought_markup({}, handle="", code_id="o", number="1")
+        labels = [b.text for row in markup.inline_keyboard for b in row]
+        self.assertNotIn("• Buy Now •", labels)
+        self.assertTrue(labels)
+
+    # ---------- main-bot side ----------
+    def test_the_card_is_the_main_bot_card_with_a_clone_line(self):
+        sale_id = self._sale()
+        doc = self.db[clone_sales.COLLECTION].find_one({"_id": sale_id})
+        text = clone_sales.sales_card(doc)
+        self.assertTrue(text.startswith("<h2>"))
+        body = text[text.index("<blockquote>") + 12:text.index("</blockquote>")]
+        # everything the main bot logs, all inside one blockquote
+        for token in ("Country", "Application", "Number", "Code", "Server", "Price"):
+            self.assertIn(f"<b>{token}:</b>", body, token)
+        self.assertIn("Purchase via Clone Bot", body)
+        self.assertIn("@my_store_bot", body)
+        self.assertIn("••••••", body)          # the code never leaves the buyer's chat
+        self.assertNotIn("123456", body)
+
+    def test_the_buy_now_button_points_at_the_main_bot(self):
+        markup = clone_sales.sales_markup()
+        button = markup.inline_keyboard[0][0]
+        self.assertEqual(button.text, "• Buy Now •")
+        self.assertIn("?start=starting", button.url)
+
+    def _publish(self, bot):
+        return asyncio.run(clone_sales.publish(bot, self.db, "-100123"))
+
+    def test_the_main_bot_posts_every_clone_sale_exactly_once(self):
+        self._sale()
+        bot = _FakeBot()
+        self.assertEqual(self._publish(bot), 1)
+        chat, text, kwargs = bot.sent[0]
+        self.assertEqual(chat, "-100123")
+        self.assertIn("Purchase via Clone Bot", text)
+        self.assertEqual(kwargs["reply_markup"].inline_keyboard[0][0].text, "• Buy Now •")
+        self.assertEqual(self._publish(bot), 0)      # already posted
+        self.assertEqual(len(bot.sent), 1)
+
+    def test_a_failed_post_is_retried_next_round(self):
+        self._sale()
+        broken = _FakeBot(fail_times=1)
+        self.assertEqual(self._publish(broken), 0)
+        self.assertEqual(self._publish(broken), 1)   # the same sale, posted later
+        self.assertEqual(len(broken.sent), 1)
+
+    def test_no_sales_channel_means_no_work(self):
+        self._sale()
+        bot = _FakeBot()
+        self.assertEqual(asyncio.run(clone_sales.publish(bot, self.db, None)), 0)
+        self.assertEqual(bot.sent, [])
+
+    def test_the_code_is_kept_with_the_sale(self):
+        sale_id = self._sale(code=None)
+        clone_sales.attach_code(self.db, sale_id, "555111", "pass123")
+        doc = self.db[clone_sales.COLLECTION].find_one({"_id": sale_id})
+        self.assertEqual(doc["code"], "555111")
+        self.assertEqual(doc["password"], "pass123")
+
+    def test_the_clone_records_both_servers(self):
+        src = source("clone_app.py")
+        self.assertEqual(src.count("clone_sales.record("), 2)
+        self.assertIn("server=1, profit=profit", src)
+        self.assertIn("server=2", src)
+        self.assertIn("clone_sales.attach_code(", src)
+
+    def test_the_main_bot_sends_the_cards_and_shows_them_in_history(self):
+        bot_src = source("bot.py")
+        self.assertIn("clone_sales.sync_loop(bot, db, SALES)", bot_src)
+        self.assertIn("import clone_sales", bot_src)
+        self.assertGreaterEqual(bot_src.count("_clone_sales_of(user_id)"), 3)
+        self.assertIn("_order_sort_key", bot_src)
+        self.assertNotIn('all_orders.sort(key=lambda x: x["_id"], reverse=True)', bot_src)
+
+
+class CloneNewUserNotifyTests(unittest.TestCase):
+    def test_a_new_user_is_reported_to_the_owner(self):
+        src = source("clone_app.py")
+        self.assertIn("first_time = self.users.find_one(", src)
+        block = src[src.index("if first_time:"):]
+        block = block[:block.index("if not account.get(\"language\")")]
+        self.assertIn("New User Started The Bot", block)
+        self.assertIn("notify_owner(", block)
+        self.assertIn("Referred By", block)
+        self.assertNotIn("TGAForu", block)

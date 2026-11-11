@@ -318,6 +318,26 @@ async def main():
     assert any("API Docs" in label for label in menu_labels), menu_labels
     print("DOCS ON OK", menu_labels)
 
+    # 7b. 📚 API Docs is never a full-width button: store ON → Store | API Docs,
+    #     store OFF → API Docs | More.
+    def _row_of(markup, needle):
+        return next((row for row in markup.inline_keyboard
+                     if any(needle in b.text for b in row)), [])
+
+    docs_row = _row_of(menu, "API Docs")
+    assert len(docs_row) == 2, [b.text for b in docs_row]
+    assert any("Store" in b.text for b in docs_row), [b.text for b in docs_row]
+
+    await invoke_callback("admin_toggle:store")
+    assert bot_module.get_feature_settings()["store_enabled"] is False
+    _text, menu_no_store = bot_module.build_main_menu(ADMIN_ID, "Admin")
+    docs_row = _row_of(menu_no_store, "API Docs")
+    assert len(docs_row) == 2, [b.text for b in docs_row]
+    assert any("More" in b.text for b in docs_row), [b.text for b in docs_row]
+    await invoke_callback("admin_toggle:store")
+    assert bot_module.get_feature_settings()["store_enabled"] is True
+    print("DOCS HALF WIDTH OK")
+
     # 8. Admin turns it OFF → the button disappears and the callback is blocked.
     toggled = await invoke_callback("admin_toggle:api_docs")
     assert bot_module.get_feature_settings()["api_docs_enabled"] is False
