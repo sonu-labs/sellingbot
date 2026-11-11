@@ -132,7 +132,7 @@ def language_markup(current: str | None, *, back: bool = True,
         mark = "• " if code == (current or "en") else ""
         rows.append([premium_button(text=f"{mark}{name}", callback_data=f"cl_lang:{code}")])
     if back:
-        rows.append([premium_button(text=f"⬅️ {_t(user, 'btn_menu')}",
+        rows.append([premium_button(text=_t(user, 'btn_menu'),
                                     callback_data="cl_settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -145,7 +145,7 @@ def currency_markup(current: str | None, *, back: bool = True,
         rows.append([premium_button(text=f"{mark}{symbol} {name}",
                                     callback_data=f"cl_cur:{code}")])
     if back:
-        rows.append([premium_button(text=f"⬅️ {_t(user, 'btn_menu')}",
+        rows.append([premium_button(text=_t(user, 'btn_menu'),
                                     callback_data="cl_settings")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
@@ -246,15 +246,14 @@ def servers_text(s1_active: bool, user: dict | None = None) -> str:
     s1 = ("🟢 <code>%s</code>" % _t(user, "srv_active") if s1_active
           else "🛠 <code>%s</code>" % _t(user, "srv_maint"))
     return (
-        f"<h2>✈️ {_t(user, 'srv_title')}</h2>"
+        # ``srv_title`` already carries its own ✈️ — one icon per screen.
+        f"<h2>{_t(user, 'srv_title')}</h2>"
         "<blockquote>"
         f"{_t(user, 'dash_balance')} <code>{display_money(user, user.get('balance'))}</code>"
         "</blockquote>"
         "<blockquote>"
         f"✈️ <b>{_t(user, 'srv_s1')}:</b> {s1}<br>"
-        f"{_t(user, 'srv_s1_desc')}<br>"
-        f"✈️ <b>{_t(user, 'srv_s2')}:</b> 🟢 <code>{_t(user, 'srv_active')}</code><br>"
-        f"{_t(user, 'srv_s2_desc')}"
+        f"✈️ <b>{_t(user, 'srv_s2')}:</b> 🟢 <code>{_t(user, 'srv_active')}</code>"
         "</blockquote>"
         f"<p>👇 <i>{_t(user, 'srv_pick')}</i></p>"
     )
@@ -358,27 +357,39 @@ def bought_text(account: dict, row: dict, number: str, price: float, *,
     )
 
 
-def bought_markup(account: dict, *, handle: str, code_id: str, number: str,
+def bought_markup(account: dict, *, code_id: str, number: str,
                   back_cb: str = "cl_home", back_key: str = "btn_menu",
                   server: int = 2):
-    """Keyboard of the “number purchased” card — **with** the Buy Now button.
+    """Keyboard of the “number purchased” card — buyer side.
 
-    Exactly like the main bot's purchase screen: the buyer can read the code,
-    copy the number, and jump straight back into the shop through the clone's
-    own deep link (``?start=starting``).
+    The buyer is already inside the shop, so no Buy Now here: ``• Buy Now •``
+    belongs to the **sales-log** post (see :func:`sales_log_markup`), exactly
+    like the main bot's channel card.
     """
-    rows = [[
-        premium_button(text=_t(account, "btn_get_code"),
-                       callback_data=f"cl_code:{code_id}"),
-        premium_button(text=_t(account, "btn_copy_number"),
-                       copy_text=CopyTextButton(text=f"+{str(number).lstrip('+')}")),
-    ]]
+    reverse = "⬅️ " if not _t(account, back_key).startswith("⬅️") else ""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text=_t(account, "btn_get_code"),
+                        callback_data=f"cl_code:{code_id}"),
+         premium_button(text=_t(account, "btn_copy_number"),
+                        copy_text=CopyTextButton(text=f"+{str(number).lstrip('+')}"))],
+        [premium_button(text=f"{reverse}{_t(account, back_key)}",
+                        callback_data=back_cb)],
+    ])
+
+
+def sales_log_markup(handle: str):
+    """``• Buy Now •`` for the clone's own sales channel post.
+
+    Opens **this clone's** deep link (``?start=starting``) — the same button the
+    main bot puts under its sales-log cards. ``None`` when the bot has no
+    username yet, so a card can never carry a broken link.
+    """
     link = bot_link(handle, "starting")
-    if link:
-        rows.append([premium_button(text="• Buy Now •", url=link)])
-    rows.append([premium_button(text=f"⬅️ {_t(account, back_key)}",
-                                callback_data=back_cb)])
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    if not link:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="• Buy Now •", url=link)]
+    ])
 
 
 def code_text(account: dict, number: str, code: str, password: str) -> str:

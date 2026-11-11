@@ -1751,36 +1751,37 @@ class CloneSaleLogTests(unittest.TestCase):
             _Broken(), owner_id=1, slot=1, bot_username="b", buyer_id=2, price=10))
         self.assertEqual(clone_sales.sales_for_owner(_Broken(), 1), [])
 
-    def test_the_purchase_card_has_a_buy_now_button(self):
-        markup = clone_ui.bought_markup(
-            {"language": "en"}, handle="@my_store_bot", code_id="o-1",
-            number="+919700000001", back_cb="cl_home", back_key="btn_menu")
+    def test_the_buyer_card_has_no_buy_now_button(self):
+        """Buy Now belongs to the *sales-log* card, not to the buyer's screen."""
+        markup = clone_ui.bought_markup({"language": "en"}, code_id="o-1",
+                                        number="+919700000001",
+                                        back_cb="cl_home", back_key="btn_menu")
         labels = [b.text for row in markup.inline_keyboard for b in row]
-        self.assertIn("• Buy Now •", labels)
-        buy = next(b for row in markup.inline_keyboard for b in row
-                   if b.text == "• Buy Now •")
-        self.assertEqual(buy.url, "https://t.me/my_store_bot?start=starting")
-        # code + copy + buy + back: the clone's own username, never the store's
+        self.assertNotIn("• Buy Now •", labels)
         self.assertIn("Get Code", " ".join(labels))
-        self.assertNotIn("TGAStore1Bot", buy.url)
-        self.assertNotIn("TGAForu", buy.url)
+        self.assertEqual([b.url for row in markup.inline_keyboard for b in row if b.url], [])
 
-    def test_both_servers_show_the_buy_now_button(self):
+    def test_the_sales_log_card_carries_the_buy_now_button(self):
+        markup = clone_ui.sales_log_markup("@my_store_bot")
+        buttons = [b for row in markup.inline_keyboard for b in row]
+        self.assertEqual([b.text for b in buttons], ["• Buy Now •"])
+        # this clone's own deep link — never the store's handle
+        self.assertEqual(buttons[0].url, "https://t.me/my_store_bot?start=starting")
+        self.assertNotIn("TGAStore1Bot", buttons[0].url)
+        self.assertNotIn("TGAForu", buttons[0].url)
+
+    def test_both_servers_keep_their_back_button(self):
         for server, back_cb in ((1, "cl_buy"), (2, "cl_home")):
-            markup = clone_ui.bought_markup({"language": "en"}, handle="shop_bot",
+            markup = clone_ui.bought_markup({"language": "en"},
                                             code_id="o", number="919700000001",
                                             back_cb=back_cb, server=server)
-            urls = [b.url for row in markup.inline_keyboard for b in row if b.url]
-            self.assertEqual(urls, ["https://t.me/shop_bot?start=starting"], server)
             backs = [b.callback_data for row in markup.inline_keyboard for b in row
                      if b.callback_data]
             self.assertIn(back_cb, backs, server)
 
     def test_a_missing_username_never_breaks_the_card(self):
-        markup = clone_ui.bought_markup({}, handle="", code_id="o", number="1")
-        labels = [b.text for row in markup.inline_keyboard for b in row]
-        self.assertNotIn("• Buy Now •", labels)
-        self.assertTrue(labels)
+        self.assertIsNone(clone_ui.sales_log_markup(""))
+        self.assertTrue(clone_ui.bought_markup({}, code_id="o", number="1"))
 
     # ---------- main-bot side ----------
     def test_the_card_is_the_main_bot_card_with_a_clone_line(self):
@@ -1792,8 +1793,9 @@ class CloneSaleLogTests(unittest.TestCase):
         # everything the main bot logs, all inside one blockquote
         for token in ("Country", "Application", "Number", "Code", "Server", "Price"):
             self.assertIn(f"<b>{token}:</b>", body, token)
-        self.assertIn("Purchase via Clone Bot", body)
-        self.assertIn("@my_store_bot", body)
+        self.assertIn("Purchased via Clone Bot", body)
+        # the clone's username is never printed in the store's log
+        self.assertNotIn("my_store_bot", body)
         self.assertIn("••••••", body)          # the code never leaves the buyer's chat
         self.assertNotIn("123456", body)
 
@@ -1812,7 +1814,7 @@ class CloneSaleLogTests(unittest.TestCase):
         self.assertEqual(self._publish(bot), 1)
         chat, text, kwargs = bot.sent[0]
         self.assertEqual(chat, "-100123")
-        self.assertIn("Purchase via Clone Bot", text)
+        self.assertIn("Purchased via Clone Bot", text)
         self.assertEqual(kwargs["reply_markup"].inline_keyboard[0][0].text, "• Buy Now •")
         self.assertEqual(self._publish(bot), 0)      # already posted
         self.assertEqual(len(bot.sent), 1)
@@ -1836,6 +1838,12 @@ class CloneSaleLogTests(unittest.TestCase):
         doc = self.db[clone_sales.COLLECTION].find_one({"_id": sale_id})
         self.assertEqual(doc["code"], "555111")
         self.assertEqual(doc["password"], "pass123")
+
+    def test_the_clone_sales_log_post_has_the_button(self):
+        src = source("clone_app.py")
+        self.assertIn("markup=self.sales_markup()", src)
+        self.assertIn("def sales_markup(self):", src)
+        self.assertIn("ui.sales_log_markup(self.username)", src)
 
     def test_the_clone_records_both_servers(self):
         src = source("clone_app.py")
@@ -1863,3 +1871,49 @@ class CloneNewUserNotifyTests(unittest.TestCase):
         self.assertIn("notify_owner(", block)
         self.assertIn("Referred By", block)
         self.assertNotIn("TGAForu", block)
+
+
+# ==========================================================================
+#  Round 19 — clean server screen, one emoji per spot
+# ==========================================================================
+class ServersScreenTests(unittest.TestCase):
+    def test_no_description_lines_under_the_servers(self):
+        for lang in ("en", "ru", "ar", "zh", "id"):
+            text = clone_ui.servers_text(True, {"language": lang, "balance": 100})
+            self.assertNotIn("Store accounts", text, lang)
+            self.assertNotIn("instant login code", text, lang)
+            self.assertNotIn("stock API", text, lang)
+            self.assertNotIn("Live numbers", text, lang)
+            self.assertNotIn("Аккаунты магазина", text, lang)
+            self.assertNotIn("حسابات المتجر", text, lang)
+
+    def test_the_description_keys_are_gone_from_every_language(self):
+        keys = clone_i18n.keys()
+        self.assertNotIn("srv_s1_desc", keys)
+        self.assertNotIn("srv_s2_desc", keys)
+        for lang in clone_i18n.LANGUAGES:
+            self.assertEqual(clone_i18n.missing(lang), set(), lang)
+            self.assertNotIn("srv_s1_desc", clone_i18n.LANGUAGES[lang], lang)
+            self.assertNotIn("srv_s2_desc", clone_i18n.LANGUAGES[lang], lang)
+
+    def test_the_screen_shows_exactly_one_server_icon(self):
+        text = clone_ui.servers_text(True, {"language": "en", "balance": 100})
+        self.assertEqual(text.count("✈️"), 3)          # title + one per server
+        self.assertIn("<h2>✈️ Buy Telegram Account</h2>", text)
+        self.assertNotIn("✈️ ✈️", text)
+
+    def test_buttons_never_repeat_the_translated_icon(self):
+        # ``btn_menu``/``btn_orders`` already start with their own emoji
+        for lang in ("en", "ru", "ar", "zh", "id"):
+            labels = [b.text for row in clone_ui.language_markup(
+                lang, user={"language": lang}).inline_keyboard for b in row]
+            self.assertTrue(any(label.endswith("Menu") or label.endswith("Меню")
+                                or label.endswith("القائمة") or label.endswith("菜单")
+                                or label.endswith("Menu") for label in labels), labels)
+            for label in labels:
+                self.assertNotIn("⬅️ ⬅️", label)
+
+    def test_the_screen_never_asks_for_the_old_keys(self):
+        ui_src = source("clone_ui.py")
+        self.assertNotIn("srv_s1_desc", ui_src)
+        self.assertNotIn("srv_s2_desc", ui_src)

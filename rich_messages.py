@@ -323,6 +323,65 @@ def _is_flag_token(token: str) -> bool:
     return bool(_FLAG_RE.search(token))
 
 
+# One emoji "atom": the base character plus its variation selector and any
+# zero-width-joiner sequence that belongs to it. Regional indicators (flags) are
+# deliberately left out, so 🇮🇳 and 🇺🇸 are never merged.
+_EMOJI_ATOM = (
+    r"[[\U0001F000-\U0001F1E5\U0001F200-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF"
+    r"\u2190-\u21FF\u25A0-\u25FF]"
+    r"[\ufe0e\ufe0f]?"
+    r"(?:\u200d[\U0001F000-\U0001FAFF\u2600-\u27BF][\ufe0e\ufe0f]?)*"
+)
+# The same emoji written twice in a row (``✈️ ✈️ Buy``): the owner wants one.
+_EMOJI_TOKEN_RE = re.compile(_EMOJI_ATOM)
+
+
+def _emoji_key(token: str) -> str:
+    """Emoji identity, ignoring the invisible variation selector."""
+    return token.replace("\ufe0e", "").replace("\ufe0f", "")
+
+
+def collapse_double_emoji(text: str) -> str:
+    """Drop an emoji that is repeated right after itself — keep exactly one.
+
+    Screen strings are assembled from literals *and* translations, and an icon
+    added in both places used to render as ``✈️ ✈️ Buy Telegram Account``. The
+    fix runs on every outgoing text, so no screen can ever show two identical
+    emojis side by side; different emojis next to each other (flags, 🟢 in a
+    row) are untouched.
+    """
+    if not text:
+        return text
+    cleaned = str(text)
+    for _ in range(8):                     # ✈️ ✈️ ✈️ … collapses fully
+        pieces: list[str] = []
+        last = 0
+        prev_token = None
+        prev_end = 0
+        removed = False
+        for match in _EMOJI_TOKEN_RE.finditer(cleaned):
+            token = match.group(0)
+            if (prev_token is not None
+                    and _emoji_key(token) == _emoji_key(prev_token)
+                    and not cleaned[prev_end:match.start()].strip()):
+                # same emoji again: drop it together with the gap before it
+                while pieces and not pieces[-1].strip():
+                    pieces.pop()
+                last = match.end()
+                removed = True
+                continue
+            pieces.append(cleaned[last:match.start()])
+            pieces.append(token)
+            last = match.end()
+            prev_token, prev_end = token, match.end()
+        pieces.append(cleaned[last:])
+        updated = "".join(pieces)
+        if not removed or updated == cleaned:
+            break
+        cleaned = updated
+    return cleaned
+
+
 def _fallback_premium_tag(token: str) -> str:
     """Premium replacement tag for an emoji that has no Premium ID of its own."""
     if not token.strip("\ufe0f\u200d\u20e3"):
@@ -583,7 +642,9 @@ def premium_button(
             icon_custom_emoji_id=chosen_id,
             **kwargs,
         )
-    raw_text = button.text or ""
+    # A label that repeats its icon (``⬅️ ⬅️ Menu``) keeps only one — the
+    # Premium icon next to it already carries it.
+    raw_text = collapse_double_emoji(button.text or "")
     cb = button.callback_data or ""
     updates: dict[str, Any] = {
         "style": None,
@@ -909,6 +970,14 @@ def reset_rich_breaker() -> None:
 
 
 def _upgrade_method(method: Any, currency: str | None = None) -> Any:
+    # One icon per spot: a duplicated emoji (literal + translated label, …) is
+    # collapsed before anything is rendered or converted to Premium emoji.
+    for attr in ("text", "caption"):
+        value = getattr(method, attr, None)
+        if isinstance(value, str) and value:
+            cleaned = collapse_double_emoji(value)
+            if cleaned != value:
+                method = method.model_copy(update={attr: cleaned})
     # Callback toasts/alerts cannot carry Premium custom emoji (the Bot API
     # has no entities/custom-emoji field for answerCallbackQuery), so strip
     # emoji from their text instead of showing normal emoji next to the

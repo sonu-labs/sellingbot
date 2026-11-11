@@ -5,7 +5,8 @@ has to see the sale. Two things happen for every clone purchase:
 
 * the **main bot** posts the usual purchase card to its own sales log — same
   rows, same Premium emoji, the whole card inside one ``blockquote``, plus a
-  ``Purchase via Clone Bot`` line (and the standard ``• Buy Now •`` button);
+  **``Purchased via Clone Bot``** line (the clone's username is never printed)
+  and the standard ``• Buy Now •`` button;
 * the sale shows up in the clone owner's **purchase history** inside the main
   bot, next to the orders he bought himself.
 
@@ -162,9 +163,9 @@ def _price_text(doc) -> str:
         return "₹0.00"
 
 
-def _clone_label(doc) -> str:
-    handle = str(doc.get("bot_username") or "").strip().lstrip("@")
-    return f"@{handle}" if handle else f"Clone #{doc.get('slot')}"
+# The store log never names the clone bot (its handle is the owner's business);
+# it only says where the sale came from.
+CLONE_LINE = "Purchased via Clone Bot"
 
 
 def sales_card(doc) -> str:
@@ -177,7 +178,7 @@ def sales_card(doc) -> str:
         password=doc.get("password") or None,
         server=doc.get("server") or "s2",
         price=_price_text(doc),
-        via_clone=_clone_label(doc),
+        via_clone=CLONE_LINE,
     )
 
 
@@ -229,6 +230,7 @@ async def sync_loop(bot, db, sales_chat, *, interval: int = SYNC_INTERVAL) -> No
 
 
 __all__ = [
+    "CLONE_LINE",
     "COLLECTION",
     "attach_code",
     "claim",

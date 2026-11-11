@@ -270,7 +270,12 @@ class CloneApp:
                 logger.error("clone %s owner card failed: %r", self.slot, exc)
         return False
 
-    async def log_sales(self, text: str, channels: tuple = ("sales_channel",)) -> bool:
+    def sales_markup(self):
+        """``• Buy Now •`` for this clone's own sales-log posts."""
+        return ui.sales_log_markup(self.username)
+
+    async def log_sales(self, text: str, channels: tuple = ("sales_channel",),
+                        markup=None) -> bool:
         cfg = self.settings()
         sent = False
         for field in channels:
@@ -278,7 +283,8 @@ class CloneApp:
             if not target:
                 continue
             try:
-                await self.bot.send_message(target, text, parse_mode="HTML")
+                await self.bot.send_message(target, text, parse_mode="HTML",
+                                            reply_markup=markup)
                 sent = True
             except Exception as exc:
                 logger.error("clone %s log to %s failed: %r", self.slot, field, exc)
@@ -669,7 +675,7 @@ class CloneApp:
                 InlineKeyboardMarkup(inline_keyboard=[
                     [ui.premium_button(text=ui._t(account, "btn_get_code"),
                                        callback_data=f"cl_code:{order.get('_id')}")],
-                    [ui.premium_button(text=f"⬅️ {ui._t(account, 'btn_orders')}",
+                    [ui.premium_button(text=ui._t(account, 'btn_orders'),
                                        callback_data="cl_orders")],
                 ]),
             )
@@ -887,9 +893,8 @@ class CloneApp:
             await self.show(
                 cq.message,
                 ui.bought_text(fresh, row, number, final_price, server=2),
-                ui.bought_markup(fresh, handle=self.username, code_id=order["_id"],
-                                 number=number, back_cb="cl_home",
-                                 back_key="btn_menu", server=2),
+                ui.bought_markup(fresh, code_id=order["_id"], number=number,
+                                 back_cb="cl_home", back_key="btn_menu", server=2),
             )
             await self.notify_owner(
                 "<h2>🛒 New Purchase</h2>"
@@ -955,7 +960,7 @@ class CloneApp:
                     number=order.get("number"), code=code, password=password,
                     server=str(order.get("server") or "s2"),
                     price=money(order.get("price")),
-                ))
+                ), markup=self.sales_markup())
                 self.orders.update_one({"_id": order_id},
                                        {"$set": {"public_logged": True}})
             await self.notify_owner(sales_log.admin_card(
@@ -1165,9 +1170,8 @@ class CloneApp:
         await self.show(
             cq.message,
             ui.bought_text(fresh, row, number, price, server=1),
-            ui.bought_markup(fresh, handle=self.username, code_id=order["_id"],
-                             number=number, back_cb="cl_buy",
-                             back_key="btn_servers", server=1),
+            ui.bought_markup(fresh, code_id=order["_id"], number=number,
+                             back_cb="cl_buy", back_key="btn_servers", server=1),
         )
         await self.notify_owner(
             "<h2>🛒 New Purchase — Server 1 (Main Server)</h2>"

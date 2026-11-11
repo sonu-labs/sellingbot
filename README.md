@@ -7,7 +7,7 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 - **Every country on one screen**: there is no separate “All Countries” button any more — All-Apps OTP (Server 3) and Server 4 list the complete provider snapshot, **20 countries per page with numbered page buttons (1, 2, 3 …)** exactly like the Server 2 grid, and every country list is sorted **cheapest price first**. Country lists are **snapshot first**: the screen is rendered from the best snapshot already known (fresh, stale, or restored from MongoDB after a restart) and refreshed in the background with a cooldown plus exponential back-off, so provider throttling can never replace the country list with “Route Busy”. The scan itself fires smaller batches (8) with a pause, and tapping a country reuses the snapshot rows instead of a live provider call
 - **One sales log for every server**: Server 1, Server 2, Server 3 (Telegram market and WhatsApp store), All-Apps OTP, Server 4 and SMM all post the *same* card rendered by `sales_log.py` — `✅ New Number Purchase Successful`, one blockquote with a fixed row order (Country → Application → Number → Code → Server → Password → Price → Buyer/User ID/Balance/Profit), masked numbers (`+959…****00`), masked code in the public channel, the owner's Premium tick (`4913490501279154993`) and a `• ✈️ @bot || @updates` footer. The field is always labelled **Code** (never “OTP”), and the public/admin variants differ only by the buyer rows
 - **Binance Pay key + secret in the admin panel**: **Admin → 💳 Payment Settings → 🔑 Binance API Key / 🔐 Binance Secret** (store in MongoDB, masked to the last 4 characters, `panel`/`env` badge, `🗑 Clear Binance Keys`); `auto_pay.get_binance_pay_transactions()` resolves the pair on every call, so a rotated secret signs the next deposit without a redeploy and a missing pair is logged instead of calling out with an empty key
-- **Developer API is live (bot ⇄ website parity)**: the dashboard **API Docs** button opens a real screen — the user's key (`TGAS2` + 10 digits, exactly the website's format), a **📘 API Documentation** button to `tgastore.rulebreaker.cc/docs`, `📋 Copy API Key`, `🆕 Create API Key`, `🔄 Reset Key`, `🗑 Revoke Key` and `🧾 API Logs` (action, method, status, duration, relative time). Keys and logs live in the shared `api_keys` / `api_logs` collections (`_id` = key, `user_id`, `user_telegram`, `created_at`, `last_used_at`), so a key minted in the bot authenticates the website's `/api/v1` (`available_countries`, `country_info`, `get_balance`, `getNumber`, `getCode`) and every website request shows up in the bot's log screen; one key per user, key events are reported to the admin log with the key masked
+- **Developer API is live (bot ⇄ website parity)**: the screen prints only the **Base URL** (`🔗 Base URL: <code>…/api/v1</code>`) — the old quick-test link and action list were removed on request. The dashboard **API Docs** button opens a real screen — the user's key (`TGAS2` + 10 digits, exactly the website's format), a **📘 API Documentation** button to `tgastore.rulebreaker.cc/docs`, `📋 Copy API Key`, `🆕 Create API Key`, `🔄 Reset Key`, `🗑 Revoke Key` and `🧾 API Logs` (action, method, status, duration, relative time). Keys and logs live in the shared `api_keys` / `api_logs` collections (`_id` = key, `user_id`, `user_telegram`, `created_at`, `last_used_at`), so a key minted in the bot authenticates the website's `/api/v1` (`available_countries`, `country_info`, `get_balance`, `getNumber`, `getCode`) and every website request shows up in the bot's log screen; one key per user, key events are reported to the admin log with the key masked
 - **Server 3 (WhatsApp / Telegram market) logs every purchase**: the number allocation posts a `🛒 Number Purchased — Server 3` card to the admin log **immediately** (before any code exists), the received code posts the shared sales card once per order plus the admin card (`Code Received Again` on a re-request), the manual **Get OTP** path logs too, and the auto-cancel timeout posts an `↩️ Order Auto-Cancelled` refund card. Orders now store a catalog snapshot (`item_id`, `category`, `service`, `country_code`, `public_logged`), so a re-created catalog row can no longer kill the OTP poller (that silent `return` was why a paid WhatsApp number could leave no trace), refunds work without the catalog row, the buy button is single-shot, and a failed sales/admin send reports `⚠️ Log Delivery Failed` instead of being swallowed. The All-Apps OTP purchase path announces its number too
 - **UPI + USDT (Cwallet) gateway keys live in the admin panel too**: **Admin → 💳 Payment Settings** now has `🔑 UPI API Key`, `🌐 Set UPI API URL`, `🔑 USDT Cwallet Key` and `🌐 Set Cwallet API URL`. Values are stored in MongoDB (`settings._id="gateway_api"`), masked to the last 4 characters with a `panel` / `env` / `default` badge, the raw message is deleted from the chat, `clear` removes the panel value, and `auto_pay` resolves the key at call time so a rotation applies to the very next deposit with no redeploy — `UPI_API_KEY` / `UPI_API_URL` / `CWALLET_API_KEY` / `CWALLET_API_URL` stay the optional env fallback
 - **FamPay API key lives in the admin panel**: no key is hard-coded in the repo any more — **Admin → 💳 Payment Settings → 🔑 FamPay API Key** stores it in MongoDB (masked to the last 4 characters, applied instantly, `FAMPAY_API_KEY` only as an optional env fallback) and the 🗑 button clears it; FamPay cannot be set as the active gateway without a key, a rejected key is logged for the admin, and the buyer only ever sees a normal "temporarily unavailable / try again" message
@@ -112,8 +112,16 @@ More → 💸 Balance | 🔁 Transfer Balance
 ✈️ Server 2 (Good Quality)     ← live numbers from the stock API
 ```
 
-Both lists are cheapest first, **20 per page in two columns of 10** (left 10 /
-right 10) with the `• N •` page marker.
+The picker is just those two lines plus the status — the old description lines
+(`📦 Store accounts · instant login code`, `⚡ Live numbers from the stock API`)
+were removed on request. Both lists are cheapest first, **20 per page in two
+columns of 10** (left 10 / right 10) with the `• N •` page marker.
+
+**One emoji per spot:** a screen never shows the same emoji twice in a row.
+`rich_messages.collapse_double_emoji()` runs on every outgoing text, caption and
+button label, so an icon written both in the code and in a translation collapses
+to one (`✈️ ✈️ Buy Telegram Account` → `✈️ Buy Telegram Account`). Different
+icons and country flags are left alone.
 
 ### Buyer language (`clone_i18n.py`)
 
@@ -208,13 +216,16 @@ Every public card carries **only this clone's own handles**:
 
 ### Purchase screen, store log & history (`clone_sales.py`)
 
-* the “number purchased” card ends with the same **`• Buy Now •`** button the main
-  bot shows — it opens **this clone's** own deep link
+* the “number purchased” card is the buyer's own screen (code, copy number, back)
+  — **no** Buy Now there: the buyer is already inside the shop;
+* the **`• Buy Now •`** button sits under the card posted to the owner's **sales
+  channel** (the one he sets in `/admin → 💼 Business`), exactly like the main
+  bot's sales-log message. It opens **this clone's** own deep link
   (`https://t.me/<clone>?start=starting`), never the store's;
 * every clone purchase is also written to the shared `clone_sales` collection and
   the **main bot** posts it to its own sales log: the identical purchase card,
-  the whole card inside one `blockquote`, plus a
-  **`🛒 Purchase via Clone Bot:`** line with the clone's username and the usual
+  the whole card inside one `blockquote`, plus a **`🛒 Purchased via Clone Bot`**
+  line (no username — the store log never names the clone bot) and the usual
   `• Buy Now •` button. The Server 2 country/price/number come from the clone's
   own API call, so nothing is re-fetched;
 * the same documents are merged into the **clone owner's main-bot history**

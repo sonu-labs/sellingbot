@@ -208,6 +208,16 @@ class BotWiringTests(unittest.TestCase):
         for callback in ("apidoc_create", "apidoc_reset", "apidoc_revoke", "apidoc_logs"):
             self.assertIn(f'F.data == "{callback}"', self.src, callback)
 
+    def test_docs_screen_shows_only_the_base_url(self):
+        """Endpoint + quick test + action list were removed on request."""
+        block = self.src[self.src.index("def api_docs_text("):]
+        block = block[:block.index("async def render_api_docs(")]
+        self.assertIn('"<blockquote>🔗 <b>Base URL:</b> ', block)
+        self.assertNotIn("Quick test", block)
+        self.assertNotIn("Actions:", block)
+        self.assertNotIn("action=get_balance", block)
+        self.assertNotIn("available_countries", block)
+
     def test_dashboard_button_opens_the_new_screen(self):
         self.assertIn('callback_data="api_docs"', self.src)
         self.assertIn('API_DOCS_EMOJI_ID', self.src)
