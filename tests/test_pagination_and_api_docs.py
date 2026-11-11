@@ -125,3 +125,37 @@ class ApiDocsSwitchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SingleEmojiTests(unittest.TestCase):
+    """An icon literal + a translated label must never show two emojis."""
+
+    def test_the_same_emoji_repeated_is_collapsed(self):
+        import rich_messages as rm
+
+        cases = {
+            "✈️ ✈️ Buy Telegram Account": "✈️ Buy Telegram Account",
+            "🛒 🛒 Server 1 (Main Server)": "🛒 Server 1 (Main Server)",
+            "✈️ ✈️ ✈️ Three": "✈️ Three",
+            "👨‍💻 👨‍💻 Support": "👨‍💻 Support",
+            "⬅️ ⬅️ Menu": "⬅️ Menu",
+            "🛠 🛠 Server 1 — Maintenance": "🛠 Server 1 — Maintenance",
+        }
+        for raw, expected in cases.items():
+            self.assertEqual(rm.collapse_double_emoji(raw), expected, raw)
+
+    def test_different_emojis_and_flags_survive(self):
+        import rich_messages as rm
+
+        for text in ("🇺🇸 🇮🇳 Two flags", "🇮🇳🇮🇳 Same flag twice",
+                     "🟢 LIVE · 🟢 ON", "✅ Done", "💰 💵 Two different"):
+            self.assertEqual(rm.collapse_double_emoji(text), text, text)
+
+    def test_it_runs_on_every_outgoing_message_and_button(self):
+        import pathlib
+
+        source = (pathlib.Path(__file__).resolve().parent.parent
+                  / "rich_messages.py").read_text(encoding="utf-8")
+        # message text/caption pass, and the button label cleanup
+        self.assertIn("collapse_double_emoji(value)", source)
+        self.assertIn("raw_text = collapse_double_emoji(button.text or \"\")", source)

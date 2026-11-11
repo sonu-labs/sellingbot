@@ -34,8 +34,6 @@ EN: dict[str, str] = {
     "srv_s2": "Server 2 (Good Quality)",
     "srv_active": "ACTIVE",
     "srv_maint": "MAINTENANCE",
-    "srv_s1_desc": "📦 Store accounts · instant login code",
-    "srv_s2_desc": "⚡ Live numbers from the stock API",
     "srv_pick": "Pick a server:",
     "srv_off_title": "🛠 {server} — Maintenance",
     "srv_off_body": ("This server is temporarily disabled by the store admin. "
@@ -313,8 +311,6 @@ RU: dict[str, str] = {
     "srv_s2": "Сервер 2 (Качественный)",
     "srv_active": "АКТИВЕН",
     "srv_maint": "ОБСЛУЖИВАНИЕ",
-    "srv_s1_desc": "📦 Аккаунты магазина · код сразу",
-    "srv_s2_desc": "⚡ Номера в реальном времени через API",
     "srv_pick": "Выберите сервер:",
     "srv_off_title": "🛠 {server} — Обслуживание",
     "srv_off_body": ("Этот сервер временно отключён администратором магазина. Ваш баланс "
@@ -575,8 +571,6 @@ AR: dict[str, str] = {
     "srv_s2": "السيرفر 2 (جودة عالية)",
     "srv_active": "مفعّل",
     "srv_maint": "صيانة",
-    "srv_s1_desc": "📦 حسابات المتجر · كود فوري",
-    "srv_s2_desc": "⚡ أرقام مباشرة من واجهة API",
     "srv_pick": "اختر سيرفراً:",
     "srv_off_title": "🛠 {server} — صيانة",
     "srv_off_body": ("هذا السيرفر معطّل مؤقتاً من إدارة المتجر. رصيدك وطلباتك "
@@ -833,8 +827,6 @@ ZH: dict[str, str] = {
     "srv_s2": "服务器 2（高质量）",
     "srv_active": "正常",
     "srv_maint": "维护中",
-    "srv_s1_desc": "📦 商店库存账号 · 立即取码",
-    "srv_s2_desc": "⚡ API 实时号码",
     "srv_pick": "选择服务器：",
     "srv_off_title": "🛠 {server} — 维护中",
     "srv_off_body": "该服务器已被商店管理员暂时关闭。你的余额和订单 <b>完全安全</b>。",
@@ -1085,8 +1077,6 @@ ID: dict[str, str] = {
     "srv_s2": "Server 2 (Kualitas Baik)",
     "srv_active": "AKTIF",
     "srv_maint": "PERAWATAN",
-    "srv_s1_desc": "📦 Akun toko · kode langsung",
-    "srv_s2_desc": "⚡ Nomor langsung dari API stok",
     "srv_pick": "Pilih server:",
     "srv_off_title": "🛠 {server} — Perawatan",
     "srv_off_body": ("Server ini dinonaktifkan sementara oleh admin toko. Saldo dan "

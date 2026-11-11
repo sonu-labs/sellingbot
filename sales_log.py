@@ -158,9 +158,9 @@ def card(
     if profit is not None and str(profit) != "":
         rows.append(_row("📈", "Profit", f"<code>{escape(str(profit))}</code>"))
     if via_clone:
-        # A clone bot sold it: the very same card, one extra line *inside* the
-        # blockquote so the store owner can tell both channels apart at a glance.
-        rows.append(_row("🛒", "Purchase via Clone Bot", escape(str(via_clone))))
+        # A clone bot sold it: the very same card plus one line *inside* the
+        # blockquote. Only the text is shown — never the clone's username.
+        rows.append(f"🛒 <b>{escape(str(via_clone))}</b>")
 
     body = "\n".join(rows)
     text = f"<h2>{tick()} {escape(header)}</h2><blockquote>{body}</blockquote>"

@@ -237,7 +237,7 @@ def register_recharge_handlers(app, dp, show_home) -> None:
             if not result.get("success"):
                 await app.alert_owner(f"OxaPay: {result.get('error')}")
                 return await message.answer(
-                    f"<h2>⚠️ {ui._t(account, 'invoice_title')}</h2>"
+                    f"<h2>{ui._t(account, 'invoice_title')}</h2>"
                     f"<blockquote>{ui._t(account, 'alert_busy')}</blockquote>",
                     parse_mode="HTML",
                     reply_markup=ui.ask_amount_markup("cl_recharge", account),
@@ -629,7 +629,7 @@ def register_admin_handlers(app, dp, show_home) -> None:
                 country="India", application="Telegram", number="+919876543210",
                 code="123456", password="None", server="s2", price=money(99),
             )
-            ok = await app.log_sales(card)
+            ok = await app.log_sales(card, markup=app.sales_markup())
             return await cq.answer("✅ Test log sent" if ok else "⚠️ Set a sales channel first",
                                    show_alert=not ok)
 

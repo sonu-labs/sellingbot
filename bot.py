@@ -1392,21 +1392,14 @@ def api_docs_text(user_id: int, key_doc=None) -> str:
         created = developer_api.human_time(key_doc.get("created_at"))
         last_used = developer_api.human_time(key_doc.get("last_used_at")) \
             if key_doc.get("last_used_at") else "Never"
-        usage = (
-            f"<blockquote>🔗 <b>Endpoint:</b> <code>{escape(base)}</code><br>"
-            f"🧪 <b>Quick test:</b> <code>{escape(base)}?action=get_balance&amp;apiKey={escape(key)}</code><br>"
-            "⚙️ <b>Actions:</b> <code>available_countries</code> · <code>country_info</code> · "
-            "<code>get_balance</code> · <code>getNumber</code> · <code>getCode</code></blockquote>"
-        )
+        # Only the base URL — no quick-test example, no action list.
+        usage = f"<blockquote>🔗 <b>Base URL:</b> <code>{escape(base)}</code></blockquote>"
     else:
         status = "🔴 Not created"
         key_line = "<i>No key yet — create one below.</i>"
         created = "—"
         last_used = "—"
-        usage = (
-            "<blockquote>🔗 <b>Endpoint:</b> "
-            f"<code>{escape(base)}</code></blockquote>"
-        )
+        usage = f"<blockquote>🔗 <b>Base URL:</b> <code>{escape(base)}</code></blockquote>"
     return (
         "<h2>📚 Developer API</h2>"
         "<blockquote>⚡ <b>Automate your store</b><br>"
