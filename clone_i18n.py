@@ -169,11 +169,6 @@ EN: dict[str, str] = {
                           "2. Copy the <b>order ID</b> from the Binance receipt<br>"
                           "3. Send it here — the amount is credited at "
                           "₹{rate} per USDT"),
-    "pay_gateway_title": "🏦 UPI Payment",
-    "pay_gateway_steps": ("📌 <b>How it works</b><br>"
-                          "1. Pay the exact amount to the UPI ID above<br>"
-                          "2. Tap <b>I Have Paid</b><br>"
-                          "3. The bot checks the order and credits your wallet"),
     "pay_manual_title": "📝 Manual UPI",
     "pay_manual_steps": ("📌 <b>How it works</b><br>"
                          "1. Pay to the UPI ID above<br>"
@@ -274,8 +269,6 @@ EN: dict[str, str] = {
     'invoice_missing': 'Invoice not found.',
     'invoice_unpaid': '⏳ The invoice is not paid yet. Please try again shortly.',
     'pay_tag_fampay': 'Fixed UPI QR · UTR is verified automatically',
-    'pay_name_upi_gateway': 'UPI Gateway (Auto)',
-    'pay_tag_upi_gateway': 'Payment link · order id is verified automatically',
     'pay_name_binance': 'Binance Pay (Auto)',
     'pay_tag_binance': 'Binance Pay · order id is checked automatically',
     'pay_name_oxapay': 'Crypto (OxaPay)',
@@ -442,11 +435,6 @@ RU: dict[str, str] = {
                           "1. Оплатите через Binance Pay в USDT<br>"
                           "2. Скопируйте <b>ID заказа</b> из квитанции<br>"
                           "3. Отправьте его сюда — курс ₹{rate} за USDT"),
-    "pay_gateway_title": "🏦 Оплата UPI",
-    "pay_gateway_steps": ("📌 <b>Как это работает</b><br>"
-                          "1. Оплатите точную сумму на UPI ID выше<br>"
-                          "2. Нажмите <b>Я оплатил</b><br>"
-                          "3. Бот проверит заказ и пополнит кошелёк"),
     "pay_manual_title": "📝 Ручной UPI",
     "pay_manual_steps": ("📌 <b>Как это работает</b><br>"
                          "1. Оплатите на UPI ID выше<br>"
@@ -543,8 +531,6 @@ RU: dict[str, str] = {
     'invoice_missing': 'Счёт не найден.',
     'invoice_unpaid': '⏳ Счёт ещё не оплачен. Попробуйте чуть позже.',
     'pay_tag_fampay': 'Фиксированный QR · UTR проверяется автоматически',
-    'pay_name_upi_gateway': 'UPI шлюз (авто)',
-    'pay_tag_upi_gateway': 'Платёжная ссылка · заказ проверяется автоматически',
     'pay_name_binance': 'Binance Pay (авто)',
     'pay_tag_binance': 'Binance Pay · заказ проверяется автоматически',
     'pay_name_oxapay': 'Криптовалюта (OxaPay)',
@@ -710,11 +696,6 @@ AR: dict[str, str] = {
                           "1. ادفع عبر Binance Pay بعملة USDT<br>"
                           "2. انسخ <b>معرّف الطلب</b> من الإيصال<br>"
                           "3. أرسله هنا — بسعر ₹{rate} لكل USDT"),
-    "pay_gateway_title": "🏦 دفع UPI",
-    "pay_gateway_steps": ("📌 <b>كيف يعمل</b><br>"
-                          "1. ادفع المبلغ بالضبط إلى معرّف UPI أعلاه<br>"
-                          "2. اضغط <b>لقد دفعت</b><br>"
-                          "3. يتحقق البوت من الطلب ويشحن محفظتك"),
     "pay_manual_title": "📝 UPI يدوي",
     "pay_manual_steps": ("📌 <b>كيف يعمل</b><br>"
                          "1. ادفع إلى معرّف UPI أعلاه<br>"
@@ -808,8 +789,6 @@ AR: dict[str, str] = {
     'invoice_missing': 'لم يتم العثور على الفاتورة.',
     'invoice_unpaid': '⏳ لم يتم دفع الفاتورة بعد. حاول بعد قليل.',
     'pay_tag_fampay': 'رمز QR ثابت · يتم التحقق من UTR تلقائياً',
-    'pay_name_upi_gateway': 'بوابة UPI (تلقائي)',
-    'pay_tag_upi_gateway': 'رابط دفع · يتم التحقق من الطلب تلقائياً',
     'pay_name_binance': 'Binance Pay (تلقائي)',
     'pay_tag_binance': 'Binance Pay · يتم التحقق من الطلب تلقائياً',
     'pay_name_oxapay': 'عملات رقمية (OxaPay)',
@@ -972,11 +951,6 @@ ZH: dict[str, str] = {
                           "1. 使用 Binance Pay 以 USDT 付款<br>"
                           "2. 从收据复制 <b>订单号</b><br>"
                           "3. 在此发送 — 按 ₹{rate}/USDT 到账"),
-    "pay_gateway_title": "🏦 UPI 支付",
-    "pay_gateway_steps": ("📌 <b>操作方式</b><br>"
-                          "1. 向上方 UPI ID 支付准确金额<br>"
-                          "2. 点击 <b>我已付款</b><br>"
-                          "3. 机器人核对订单后充值"),
     "pay_manual_title": "📝 人工 UPI",
     "pay_manual_steps": ("📌 <b>操作方式</b><br>"
                          "1. 向上方 UPI ID 付款<br>"
@@ -1067,8 +1041,6 @@ ZH: dict[str, str] = {
     'invoice_missing': '未找到账单。',
     'invoice_unpaid': '⏳ 账单尚未支付，请稍后再试。',
     'pay_tag_fampay': '固定二维码 · 自动验证 UTR',
-    'pay_name_upi_gateway': 'UPI 网关（自动）',
-    'pay_tag_upi_gateway': '支付链接 · 自动验证订单号',
     'pay_name_binance': 'Binance Pay（自动）',
     'pay_tag_binance': 'Binance Pay · 自动核对订单号',
     'pay_name_oxapay': '加密货币（OxaPay）',
@@ -1234,11 +1206,6 @@ ID: dict[str, str] = {
                           "1. Bayar dengan Binance Pay dalam USDT<br>"
                           "2. Salin <b>ID pesanan</b> dari bukti<br>"
                           "3. Kirim di sini — kurs ₹{rate} per USDT"),
-    "pay_gateway_title": "🏦 Pembayaran UPI",
-    "pay_gateway_steps": ("📌 <b>Cara kerja</b><br>"
-                          "1. Bayar jumlah persis ke ID UPI di atas<br>"
-                          "2. Ketuk <b>Saya Sudah Bayar</b><br>"
-                          "3. Bot memeriksa pesanan dan mengisi dompet Anda"),
     "pay_manual_title": "📝 UPI Manual",
     "pay_manual_steps": ("📌 <b>Cara kerja</b><br>"
                          "1. Bayar ke ID UPI di atas<br>"
@@ -1333,8 +1300,6 @@ ID: dict[str, str] = {
     'invoice_missing': 'Invoice tidak ditemukan.',
     'invoice_unpaid': '⏳ Invoice belum dibayar. Coba lagi sebentar lagi.',
     'pay_tag_fampay': 'QR UPI tetap · UTR diverifikasi otomatis',
-    'pay_name_upi_gateway': 'Gateway UPI (Otomatis)',
-    'pay_tag_upi_gateway': 'Tautan pembayaran · ID pesanan diverifikasi otomatis',
     'pay_name_binance': 'Binance Pay (Otomatis)',
     'pay_tag_binance': 'Binance Pay · ID pesanan diperiksa otomatis',
     'pay_name_oxapay': 'Kripto (OxaPay)',

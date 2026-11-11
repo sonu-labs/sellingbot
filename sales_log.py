@@ -121,6 +121,7 @@ def card(
     header: str = "New Number Purchase Successful",
     code_hidden: bool = True,
     footer: str | None = None,
+    via_clone=None,
 ) -> str:
     """Build the shared card. Public and admin logs differ only by the extra rows."""
     rows: list[str] = []
@@ -156,6 +157,10 @@ def card(
         rows.append(_row("💳", "Balance", f"<code>{escape(str(balance))}</code>"))
     if profit is not None and str(profit) != "":
         rows.append(_row("📈", "Profit", f"<code>{escape(str(profit))}</code>"))
+    if via_clone:
+        # A clone bot sold it: the very same card, one extra line *inside* the
+        # blockquote so the store owner can tell both channels apart at a glance.
+        rows.append(_row("🛒", "Purchase via Clone Bot", escape(str(via_clone))))
 
     body = "\n".join(rows)
     text = f"<h2>{tick()} {escape(header)}</h2><blockquote>{body}</blockquote>"
@@ -189,6 +194,7 @@ def public_card(**kwargs) -> str:
     kwargs.pop("user_id", None)
     kwargs.pop("balance", None)
     kwargs.pop("profit", None)
+    # ``via_clone`` stays: a clone sale is announced on the store's own channel.
     return card(**kwargs)
 
 

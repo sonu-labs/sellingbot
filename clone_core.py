@@ -652,8 +652,6 @@ CLONE_DEFAULTS = {
     "fampay_upi": None,
     "fampay_name": None,
     "fampay_qr_file_id": None,
-    "upi_gateway_key": None,
-    "upi_gateway_url": None,
     "binance_key": None,
     "binance_secret": None,
     "oxapay_key": None,
@@ -666,8 +664,7 @@ CLONE_DEFAULTS = {
 }
 
 SECRET_FIELDS = {
-    "api_key", "fampay_key", "upi_gateway_key", "binance_key", "binance_secret",
-    "oxapay_key",
+    "api_key", "fampay_key", "binance_key", "binance_secret", "oxapay_key",
 }
 
 

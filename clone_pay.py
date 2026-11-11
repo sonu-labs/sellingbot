@@ -8,8 +8,6 @@ so no outside help is needed:
 FamPay        static UPI QR + API key from fampay.rulebreaker.cc; the buyer
               pays and submits the UTR / transaction id, the bot verifies it
               automatically — exactly like the main bot.
-UPI Gateway   payment-link gateway (jackdev.tech style): the bot creates an
-              order, shows the QR, and verifies the order id automatically.
 Binance Pay   Binance Pay API key + HMAC secret; the buyer sends the order
               id, the bot looks it up in the last 7 days of transactions.
 OxaPay        all-crypto invoices. OxaPay never shows a wallet address: the
@@ -58,11 +56,6 @@ FIELD_META: dict[str, tuple[str, str, bool]] = {
     "fampay_name": ("👤 Payee Name", "Name that appears in the buyer's UPI app.", False),
     "fampay_qr_file_id": ("🖼 Payment QR",
                           "Send the QR image as a photo — buyers scan it to pay.", False),
-    "upi_gateway_key": ("🔑 Gateway API Key",
-                        "API key of the automatic UPI payment-link gateway.", True),
-    "upi_gateway_url": ("🌐 Gateway URL",
-                        "Full endpoint of the gateway, for example "
-                        "https://bot.jackdev.tech/paymentlinkbot/api.php", False),
     "binance_key": ("🔑 Binance API Key", "Binance Pay / Spot API key.", True),
     "binance_secret": ("🔐 Binance Secret", "HMAC secret used to sign the request.", True),
     "oxapay_key": ("🔑 OxaPay API Key", "Merchant API key from oxapay.com.", True),
@@ -98,31 +91,6 @@ PROVIDERS: dict[str, dict] = {
             f"💵 <b>Minimum:</b> <code>{money(10)}</code> · "
             "🕒 <b>Currency:</b> INR<br>"
             "🔒 <b>Safety:</b> one UTR can be claimed only once."
-            "</blockquote>"
-            "<p>👇 <i>Set every field below:</i></p>"
-        ),
-    },
-    "upi_gateway": {
-        "title": "UPI Gateway (Auto)",
-        "emoji": "⚡",
-        "tagline": "Payment-link gateway · order id is verified automatically",
-        "fields": ["upi_gateway_key", "upi_gateway_url"],
-        "required": ["upi_gateway_key", "upi_gateway_url"],
-        "min": 10.0,
-        "guide": (
-            "<h2>⚡ UPI Gateway — Setup Guide</h2>"
-            "<blockquote>"
-            "<b>Step 1 —</b> Buy a UPI payment-link gateway (jackdev.tech style) and "
-            "open its dashboard.<br>"
-            "<b>Step 2 —</b> Copy the <b>API key</b> and paste it here.<br>"
-            "<b>Step 3 —</b> Paste the gateway <b>endpoint URL</b> — the bot POSTs "
-            "<code>{api_key, action:create, amount}</code> to it.<br>"
-            "<b>Step 4 —</b> Done. The bot creates the order, shows the QR and verifies "
-            "the order id automatically."
-            "</blockquote>"
-            "<blockquote>"
-            "⚡ <b>Automatic</b> — wallet is credited as soon as the order is paid.<br>"
-            f"💵 <b>Minimum:</b> <code>{money(10)}</code> · 🕒 <b>Currency:</b> INR"
             "</blockquote>"
             "<p>👇 <i>Set every field below:</i></p>"
         ),
@@ -204,7 +172,7 @@ PROVIDERS: dict[str, dict] = {
     },
 }
 
-PROVIDER_ORDER = ["fampay", "upi_gateway", "binance", "oxapay", "manual_upi"]
+PROVIDER_ORDER = ["fampay", "binance", "oxapay", "manual_upi"]
 
 
 # ===================== config helpers =====================
@@ -220,12 +188,7 @@ def set_payment_field(col, field: str, value) -> str | None:
     if field in {"fampay_upi", "manual_upi_id"}:
         if raw and (" " in raw or "@" not in raw):
             raise ValueError("That does not look like a UPI ID (for example name@fam).")
-    if field == "upi_gateway_url":
-        if raw and not raw.startswith(("http://", "https://")):
-            raise ValueError("Send the full URL, starting with https://.")
-        raw = raw.rstrip("/")
-    if field in {"fampay_key", "upi_gateway_key", "binance_key", "binance_secret",
-                 "oxapay_key"}:
+    if field in {"fampay_key", "binance_key", "binance_secret", "oxapay_key"}:
         if raw and (len(raw) < 6 or any(ch.isspace() for ch in raw)):
             raise ValueError("That key looks wrong (too short or contains spaces).")
     if field in QR_FIELDS:
@@ -286,22 +249,6 @@ def verify_fampay(cfg: dict, reference: str) -> dict:
     if not key:
         return {"success": False, "message": "FamPay is not configured"}
     return auto_pay.verify_fampay_invoice(reference, api_key=key)
-
-
-def create_upi_order(cfg: dict, amount_inr: float) -> dict:
-    return auto_pay.create_upi_invoice(
-        float(amount_inr),
-        api_key=str(cfg.get("upi_gateway_key") or "").strip() or None,
-        api_url=str(cfg.get("upi_gateway_url") or "").strip() or None,
-    )
-
-
-def verify_upi_order(cfg: dict, order_id: str) -> bool:
-    return auto_pay.verify_upi_invoice(
-        str(order_id),
-        api_key=str(cfg.get("upi_gateway_key") or "").strip() or None,
-        api_url=str(cfg.get("upi_gateway_url") or "").strip() or None,
-    )
 
 
 def verify_binance(cfg: dict, order_id: str) -> dict:

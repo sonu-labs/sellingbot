@@ -326,6 +326,20 @@ def confirm_text(row: dict, user: dict | None = None, *, server: int = 2) -> str
     )
 
 
+def bot_link(handle: str, start: str | None = None) -> str:
+    """``https://t.me/<clone>?start=starting`` — the clone's own deep link.
+
+    The main bot's successful-purchase card always ends with ``• Buy Now •``
+    that opens the shop again; a clone uses **its own** username here, never
+    the main bot's.
+    """
+    name = str(handle or "").strip().lstrip("@")
+    if not name:
+        return ""
+    link = f"https://t.me/{name}"
+    return f"{link}?start={start}" if start else link
+
+
 def bought_text(account: dict, row: dict, number: str, price: float, *,
                 server: int = 2) -> str:
     """“Number purchased” card, with this clone's own server wording."""
@@ -342,6 +356,29 @@ def bought_text(account: dict, row: dict, number: str, price: float, *,
         "</blockquote>"
         f"<p>👇 <i>{_t(account, 'bought_hint')}</i></p>"
     )
+
+
+def bought_markup(account: dict, *, handle: str, code_id: str, number: str,
+                  back_cb: str = "cl_home", back_key: str = "btn_menu",
+                  server: int = 2):
+    """Keyboard of the “number purchased” card — **with** the Buy Now button.
+
+    Exactly like the main bot's purchase screen: the buyer can read the code,
+    copy the number, and jump straight back into the shop through the clone's
+    own deep link (``?start=starting``).
+    """
+    rows = [[
+        premium_button(text=_t(account, "btn_get_code"),
+                       callback_data=f"cl_code:{code_id}"),
+        premium_button(text=_t(account, "btn_copy_number"),
+                       copy_text=CopyTextButton(text=f"+{str(number).lstrip('+')}")),
+    ]]
+    link = bot_link(handle, "starting")
+    if link:
+        rows.append([premium_button(text="• Buy Now •", url=link)])
+    rows.append([premium_button(text=f"⬅️ {_t(account, back_key)}",
+                                callback_data=back_cb)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def code_text(account: dict, number: str, code: str, password: str) -> str:
@@ -504,17 +541,6 @@ def fampay_pay_text(cfg: dict, user: dict | None = None) -> str:
         f"{_t(user, 'lbl_minimum')} <code>{display_money(user, 10)}</code>"
         "</blockquote>"
         f"<blockquote>{_t(user, 'pay_upi_steps')}</blockquote>"
-    )
-
-
-def upi_gateway_text(amount_inr: float, user: dict | None = None) -> str:
-    return (
-        f"<h2>{_t(user, 'pay_gateway_title')}</h2>"
-        "<blockquote>"
-        f"{_t(user, 'lbl_amount')} <code>{display_money(user, amount_inr)}</code><br>"
-        f"{_t(user, 'lbl_valid')} <code>60</code>"
-        "</blockquote>"
-        f"<blockquote>{_t(user, 'pay_gateway_steps')}</blockquote>"
     )
 
 

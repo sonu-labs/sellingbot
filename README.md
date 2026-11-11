@@ -19,7 +19,7 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 - **API debug log shows who did it**: every Server 2 provider call (buy, get-code, logout) is posted to the admin log with the buyer's @username, name, clickable user ID and a note (country, price, number, hash) next to the request, status and raw response
 - **Order history everywhere**: `📦 My Orders` in All-Apps OTP (Server 3), Server 4 and Server 2 — copy the number again, or **re-receive the OTP from the number's provider session** while it is still active/refunded status per order
 - **Current-page marker always visible**: the page you are on stays highlighted as **`• 2 •`** in every numbered pager (Server 1, Server 2, Server 3 Telegram market, All-Apps OTP, Server 4) — the keyboard normaliser used to strip the `• … •` wrapper and turn the highlighted page into a plain page number
-- **API Docs is an admin switch**: **Admin → 📚 API Docs** (or **🎛️ Switches**) toggles the user dashboard button on/off; ON → the button is in the menu, OFF → it disappears and the callback answers "API Docs is currently unavailable". The same screen holds every other switch (SMM, WhatsApp, Store, Maintenance) and each change applies on the very next tap
+- **API Docs is an admin switch**: **Admin → 📚 API Docs** (or **🎛️ Switches**) toggles the user dashboard button on/off; ON → the button is in the menu, OFF → it disappears and the callback answers "API Docs is currently unavailable". The same screen holds every other switch (SMM, WhatsApp, Store, Maintenance) and each change applies on the very next tap. The dashboard button is **never full width**: store ON → `🏪 Store | 📚 API Docs`, store OFF → `📚 API Docs | ➕ More`
 - **Provider privacy on every user screen**: buyers only ever see **TGA Store** — supplier / panel names (TGPVA, TG-Lion, TemporaSMS, LZT Market, SMM panels and their env vars) are admin-only. The Server 2 order card shows `Status: Purchased · TGA Store`, user-side errors say "service is busy / temporarily unavailable" instead of naming a provider, and `tests/test_provider_privacy.py` fails the build if a brand name creeps back into a user screen
 - **Real country flags everywhere**: `country_flags.py` maps a country name/ISO code (accents and provider spellings included) to the plain Unicode flag, and every country list — Server 1, Server 2, Server 3 (Telegram market and All-Apps OTP) and Server 4 — shows it in the button label and in the country/order screens. Flags are *restricted* custom emoji for bots (the id is accepted but never rendered), so a flag is deliberately kept as plain text instead of being wrapped in `<tg-emoji>` or turned into an invisible `icon_custom_emoji_id`; everything else keeps its Premium emoji
 - **Server 2 API keys from the admin panel**: TG-Lion (key + ID) and TGPVA keys are set from **Admin Panel → 🖥 Servers → 🔑 S2 API Keys**, stored in MongoDB and applied instantly (no redeploy); `TGLION_API_KEY` / `TGLION_ID` / `TGPVA_API_KEY` remain the fallback, only the last 4 characters are ever displayed, the raw message is deleted after saving, and the dashboard shows which source each key comes from
@@ -166,7 +166,7 @@ owner keeps  ₹20    profit — nothing else moves
 | --- | --- |
 | 💼 **Business** | bot name, support username, sales + admin log channels, public updates channel |
 | 🔑 **API & Stock** | the owner's own Developer API key (`TGAS…`, stored masked) — the endpoint is fixed and never shown |
-| 💳 **Payments** | FamPay · UPI Gateway · Binance Pay · OxaPay · Manual UPI |
+| 💳 **Payments** | FamPay · Binance Pay · OxaPay · Manual UPI |
 | 🏷 **Pricing** | **Server 1 profit %** and **Server 2 profit %** (separate), minimum deposit, referral %, gift-code creation |
 | ⚙️ **Settings** | maintenance mode, gift codes, test log |
 | 👥 **Users** | wallet control — **➕ Add Balance** and **✂️ Cut Balance** (two steps each: user ID → amount) |
@@ -206,6 +206,27 @@ Every public card carries **only this clone's own handles**:
 * when the owner leaves it empty the card prints **his bot/store name** instead of a
   handle. A private numeric chat id (`-100…`) is never printed.
 
+### Purchase screen, store log & history (`clone_sales.py`)
+
+* the “number purchased” card ends with the same **`• Buy Now •`** button the main
+  bot shows — it opens **this clone's** own deep link
+  (`https://t.me/<clone>?start=starting`), never the store's;
+* every clone purchase is also written to the shared `clone_sales` collection and
+  the **main bot** posts it to its own sales log: the identical purchase card,
+  the whole card inside one `blockquote`, plus a
+  **`🛒 Purchase via Clone Bot:`** line with the clone's username and the usual
+  `• Buy Now •` button. The Server 2 country/price/number come from the clone's
+  own API call, so nothing is re-fetched;
+* the same documents are merged into the **clone owner's main-bot history**
+  (`📑 History → 📂 View Purchase Logs`) next to his own orders, tagged with the
+  clone handle. Sorting uses the real `created_at`, so ObjectId and string order
+  ids can live in one list;
+* the clone never calls the main bot: it only writes the document, and a
+  background task in the main bot posts whatever is still unsent (retried on the
+  next pass if Telegram hiccups — a sale is never posted twice);
+* the owner also gets a **`🆕 New User Started The Bot`** card in his admin log
+  for every first-time user, exactly like the main bot.
+
 ### Payments (owner's own accounts)
 
 Every provider screen carries a short **English setup guide**, so the owner needs
@@ -214,8 +235,6 @@ no outside help:
 * **FamPay** — API key from `fampay.rulebreaker.cc`, own UPI ID, payee name and a
   QR photo; the buyer submits the UTR/transaction id and the bot verifies it
   automatically (one UTR = one credit), exactly like the main bot.
-* **UPI Gateway** — key + endpoint; the bot creates the order, shows the QR and
-  verifies the order id (plus a background re-check).
 * **Binance Pay** — API key + HMAC secret; the buyer sends the order id.
 * **OxaPay** — merchant key only. OxaPay never hands out a wallet address: the bot
   creates an invoice and sends the buyer the **payment link**; he picks a coin
@@ -225,7 +244,9 @@ no outside help:
   request and credits the wallet by hand.
 
 Only configured providers appear in `💳 Recharge`; verified references are stored in
-the clone's own `deposits` ledger so **nothing can be credited twice**.
+the clone's own `deposits` ledger so **nothing can be credited twice**. The old
+UPI Gateway (payment-link / jackdev style) was removed on request — it is gone
+from the panel, the recharge screen and the translation catalogue.
 
 ### Creation schedule — 20 November
 
@@ -289,7 +310,8 @@ The store key and the store endpoint are not visible inside a clone at all.
 guides) · `clone_s1.py` (Server 1 — store stock, atomic claim, session codes) ·
 `clone_i18n.py` (every buyer screen in en · ru · ar · zh · id) ·
 `clone_ui.py` (screens) · `clone_app.py` (`CloneApp`) · `clone_flows.py` (recharge
-+ owner panel) · `clone.py` (admin hub, “My Own Bot”, lifecycle).
++ owner panel) · `clone_sales.py` (clone sales → store log + owner history) ·
+`clone.py` (admin hub, “My Own Bot”, lifecycle).
 
 Slots can be pre-provisioned from env (`CLONE_SLOTS`, `CLONE_BOT_TOKEN1..3`,
 optional `CLONE_OWNER1..3`) — **panel values win**.

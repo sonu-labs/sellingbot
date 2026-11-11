@@ -4,7 +4,6 @@ Recharge (``💳 Recharge``) shows only the methods the owner finished setting u
 
 * **FamPay** — static UPI QR, buyer submits UTR/transaction id, verified by
   ``fampay.rulebreaker.cc`` exactly like the main bot;
-* **UPI Gateway** — the bot creates an order, shows the QR and verifies it;
 * **Binance Pay** — buyer submits the order id, verified from Binance;
 * **OxaPay** — all-crypto invoice, verified automatically;
 * **Manual UPI** — owner approves by hand.
@@ -64,7 +63,7 @@ AUTO_CHECK_DELAY = 20          # seconds before the first automatic re-check
 AUTO_CHECK_TRIES = 6           # how many times the bot re-checks a crypto invoice
 
 MANUAL_METHODS = {"manual_upi"}
-AUTO_METHODS = {"fampay", "upi_gateway", "binance", "oxapay"}
+AUTO_METHODS = {"fampay", "binance", "oxapay"}
 
 QR_FIELDS = ("fampay_qr_file_id", "manual_upi_qr")
 FIELD_PROVIDER = {
@@ -227,40 +226,6 @@ def register_recharge_handlers(app, dp, show_home) -> None:
                 reply_markup=ui.ask_amount_markup("cl_recharge", account),
             )
         await state.clear()
-
-        if provider == "upi_gateway":
-            try:
-                result = await asyncio.to_thread(pay.create_upi_order, cfg, amount)
-            except Exception as exc:                      # network safety
-                logger.error("clone %s upi create failed: %r", app.slot, exc)
-                result = {"success": False, "error": "Gateway error"}
-            if not result.get("success"):
-                await app.alert_owner(f"UPI gateway: {result.get('error')}")
-                return await message.answer(
-                    f"<h2>⚠️ {ui._t(account, 'pay_gateway_title')}</h2>"
-                    f"<blockquote>{ui._t(account, 'alert_busy')}</blockquote>",
-                    parse_mode="HTML",
-                    reply_markup=ui.ask_amount_markup("cl_recharge", account),
-                )
-            order_id = str(result.get("order_id"))
-            record_deposit(app.deposits, user_id=message.from_user.id,
-                           username=message.from_user.username or "", amount=amount,
-                           method="upi_gateway", reference=order_id, status="pending",
-                           extra={"order_id": order_id, "qr_url": result.get("qr_url")})
-            await message.answer(
-                ui.upi_gateway_text(amount, account)
-                + f"<blockquote>{ui._t(account, 'lbl_order_id')} "
-                  f"<code>{ui._esc(order_id)}</code></blockquote>",
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-                    [premium_button(text=ui._t(account, "btn_i_paid"),
-                                    callback_data=f"cl_upicheck:{order_id}")],
-                    [premium_button(text=ui._t(account, "btn_cancel"),
-                                    callback_data="cl_recharge")],
-                ]),
-            )
-            asyncio.create_task(_auto_check(app, order_id, "upi_gateway", amount, None))
-            return
 
         if provider == "oxapay":
             order_id = f"clone{app.slot}_{message.from_user.id}_{int(time.time())}"
@@ -548,41 +513,6 @@ def register_recharge_handlers(app, dp, show_home) -> None:
         await cq.answer("Credited")
 
     # ---------- manual re-check buttons ----------
-    @dp.callback_query(F.data.startswith("cl_upicheck:"))
-    async def cb_upi_check(cq: CallbackQuery):
-        order_id = cq.data.split(":", 1)[1]
-        viewer = dep_user(app, cq.from_user.id)
-        dep = app.deposits.find_one({"method": "upi_gateway", "reference": order_id})
-        if not dep:
-            return await cq.answer(ui._t(viewer, "pay_record_missing"), show_alert=True)
-        if str(dep.get("status")) == "approved":
-            return await cq.answer(ui._t(viewer, "already_credited"), show_alert=True)
-        cfg = app.settings()
-        paid = await asyncio.to_thread(pay.verify_upi_order, cfg, order_id)
-        if not paid:
-            return await cq.answer(ui._t(viewer, "pay_not_received"), show_alert=True)
-        amount = float(dep.get("amount") or 0)
-        new_balance, _bonus = await _credit(app, dep["user_id"], amount, "upi_gateway",
-                                            order_id, username=str(dep.get("username") or ""))
-        set_deposit_status(app.deposits, dep["_id"], "approved")
-        viewer = dep_user(app, cq.from_user.id)
-        viewer["balance"] = new_balance if str(cq.from_user.id) == str(dep["user_id"]) else viewer.get("balance")
-        await app.show(
-            cq.message,
-            f"<h2>{ui._t(viewer, 'pay_verified_title')}</h2>"
-            "<blockquote>"
-            f"{ui._t(viewer, 'lbl_added')} <code>{money(amount)}</code><br>"
-            f"{ui._t(viewer, 'lbl_balance')} <code>{money(new_balance)}</code>"
-            "</blockquote>",
-            InlineKeyboardMarkup(inline_keyboard=[
-                [premium_button(text=f"✈️ {ui.label(viewer, 'buy_tg')}",
-                                callback_data="cl_buy")],
-                [premium_button(text=f"⬅️ {ui.label(viewer, 'back')}",
-                                callback_data="cl_home")],
-            ]),
-        )
-        await cq.answer("Credited")
-
     @dp.callback_query(F.data.startswith("cl_oxacheck:"))
     async def cb_oxa_check(cq: CallbackQuery):
         track = cq.data.split(":", 1)[1]
@@ -627,12 +557,9 @@ async def _auto_check(app, reference: str, method: str, amount: float, _unused) 
             if not dep or str(dep.get("status")) != "pending":
                 return
             cfg = app.settings()
-            if method == "oxapay":
-                paid = (await asyncio.to_thread(pay.check_oxapay, cfg, reference)).get("paid")
-            elif method == "upi_gateway":
-                paid = await asyncio.to_thread(pay.verify_upi_order, cfg, reference)
-            else:
+            if method != "oxapay":
                 return
+            paid = (await asyncio.to_thread(pay.check_oxapay, cfg, reference)).get("paid")
             if not paid:
                 continue
             new_balance = credit_balance(app.users, dep["user_id"], amount)

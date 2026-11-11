@@ -109,6 +109,7 @@ import fampay_settings
 import gateway_settings
 import developer_api
 import clone as clone_system
+import clone_sales
 
 # ================= MongoDB Setup =================
 # PyMongo is synchronous: every read blocks the whole event loop (and every
@@ -1012,17 +1013,24 @@ def build_main_menu(user_id: int, full_name: str) -> tuple[str, InlineKeyboardMa
         callback_data="api_docs",
         icon_custom_emoji_id=API_DOCS_EMOJI_ID,
     )
+    more_btn = premium_button(text=f"➕ {tr(user, 'more')}", callback_data="more_menu")
+    # API Docs shares its row with another button in every combination — it is
+    # never a full-width button (store on → Store | API Docs, store off →
+    # API Docs | More).
     if store_on and docs_on:
         rows.append([store_btn, api_btn])
+        rows.append([more_btn])
     elif store_on:
         rows.append([store_btn])
+        rows.append([more_btn])
     elif docs_on:
-        rows.append([api_btn])
+        rows.append([api_btn, more_btn])
+    else:
+        rows.append([more_btn])
 
-    rows.extend([
-        [premium_button(text=f"➕ {tr(user, 'more')}", callback_data="more_menu")],
-        [premium_button(text=f"👨‍💻 {tr(user, 'support')}", url=f"https://t.me/{SUPPORT}")],
-    ])
+    rows.append(
+        [premium_button(text=f"👨‍💻 {tr(user, 'support')}", url=f"https://t.me/{SUPPORT}")]
+    )
     return text, InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -5942,6 +5950,30 @@ async def delete_this_msg(cq: CallbackQuery):
 
 # ================= User History & Logs =================
 
+def _order_sort_key(order: dict):
+    """Newest first, whatever ``_id`` a document carries.
+
+    ``orders_col`` / ``lzt_orders`` use ObjectIds while a clone sale is stored
+    with a sortable string id, so sorting on ``_id`` alone can raise. The exact
+    creation time decides the order and the id only breaks ties.
+    """
+    created = order.get("created_at")
+    try:
+        stamp = float(created.timestamp()) if created is not None else 0.0
+    except (AttributeError, OSError, ValueError):
+        stamp = 0.0
+    return (stamp, str(order.get("_id") or ""))
+
+
+def _clone_sales_of(user_id):
+    """Sales the caller's own clone bot(s) made — shown in his main-bot history."""
+    try:
+        return clone_sales.sales_for_owner(db, user_id)
+    except Exception as exc:                  # history must never 500
+        print(f"clone history read failed: {exc!r}")
+        return []
+
+
 @dp.callback_query(F.data == "history")
 async def show_user_history(cq: CallbackQuery):
     user_id = cq.from_user.id
@@ -5953,8 +5985,10 @@ async def show_user_history(cq: CallbackQuery):
     # 2. Fetch Orders from BOTH Databases
     s12_orders = list(orders_col.find({"user_id": user_id, "status": "purchased"}))
     s3_orders = list(db["lzt_orders"].find({"user_id": user_id, "status": {"$in": ["purchased", "completed", "delivered"]}}))
-    
-    all_orders = s12_orders + s3_orders
+    # Clone sales: the owner sees what his own clone bot sold here too.
+    clone_orders = _clone_sales_of(user_id)
+
+    all_orders = s12_orders + s3_orders + clone_orders
     total_purchased = len(all_orders)
     
     # Calculate Total Spent
@@ -5985,10 +6019,11 @@ async def show_purchase_logs(cq: CallbackQuery):
     # Fetch from BOTH Databases
     s12_orders = list(orders_col.find({"user_id": user_id, "status": "purchased"}))
     s3_orders = list(db["lzt_orders"].find({"user_id": user_id, "status": {"$in": ["purchased", "completed", "delivered"]}}))
+    clone_orders = _clone_sales_of(user_id)
     
     # Merge and sort by newest first
-    all_orders = s12_orders + s3_orders
-    all_orders.sort(key=lambda x: x["_id"], reverse=True)
+    all_orders = s12_orders + s3_orders + clone_orders
+    all_orders.sort(key=_order_sort_key, reverse=True)
     
     total_orders = len(all_orders)
     my_orders = all_orders[skip : skip + limit]
@@ -6005,8 +6040,12 @@ async def show_purchase_logs(cq: CallbackQuery):
             password = num_doc.get("password") if num_doc else "N/A"
         if not password or password == "None": 
             password = "N/A"
+        tag = ""
+        if order.get("source") == "clone":
+            handle = str(order.get("bot_username") or "").strip().lstrip("@")
+            tag = f" · 🤖 @{escape(handle)}" if handle else " · 🤖 Clone bot"
         rows_html.append(
-            f"📱 <b>{escape(str(ph_number))}</b> — 🔐 2FA: <code>{escape(str(password))}</code>"
+            f"📱 <b>{escape(str(ph_number))}</b> — 🔐 2FA: <code>{escape(str(password))}</code>{tag}"
         )
         
     text = (
@@ -8551,6 +8590,10 @@ async def main():
     settings_task = asyncio.create_task(settings_refresh_loop(), name="settings-refresher")
     asyncio.create_task(prepare_indexes(), name="index-preparation")
     SMM_BACKGROUND_TASK = asyncio.create_task(smm_background_task(), name="smm-order-status-checker")
+    # Clone sales: post every sale the clones made to the store's own sales log.
+    clone_sales_task = asyncio.create_task(
+        clone_sales.sync_loop(bot, db, SALES), name="clone-sales-log",
+    )
 
     otp_task = None
     if otp_background_task:
@@ -8569,7 +8612,8 @@ async def main():
         except Exception as exc:
             print(f"[clone] shutdown failed: {exc!r}", flush=True)
         settings_task.cancel()
-        await asyncio.gather(settings_task, return_exceptions=True)
+        clone_sales_task.cancel()
+        await asyncio.gather(settings_task, clone_sales_task, return_exceptions=True)
         if otp_task:
             otp_task.cancel()
             await asyncio.gather(otp_task, return_exceptions=True)

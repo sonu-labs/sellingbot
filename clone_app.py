@@ -32,6 +32,7 @@ from aiogram.types import (
     Message,
 )
 
+import clone_sales
 import i18n
 import sales_log
 import clone_s1 as s1_stock
@@ -319,6 +320,7 @@ class CloneApp:
         async def cmd_start(message: Message):
             payload = (message.text or "").split(maxsplit=1)
             arg = payload[1].strip() if len(payload) > 1 else ""
+            first_time = self.users.find_one({"_id": message.from_user.id}) is None
             account = self.user_doc(message.from_user)
             if arg.startswith("ref_"):
                 if register_referral(self.users, message.from_user.id, arg[4:]):
@@ -332,6 +334,23 @@ class CloneApp:
                         )
                     except Exception:
                         pass
+            if first_time:
+                # The owner hears about every new user, exactly like the main bot.
+                referred = (self.users.find_one({"_id": message.from_user.id})
+                            or {}).get("referred_by")
+                try:
+                    await self.notify_owner(
+                        "<h2>🆕 New User Started The Bot</h2>"
+                        "<blockquote>"
+                        f"👤 <b>User:</b> <code>{message.from_user.id}</code> "
+                        f"(@{ui._esc(message.from_user.username or 'NoUsername')})<br>"
+                        f"📛 <b>Name:</b> {ui._esc(message.from_user.full_name or 'N/A')}<br>"
+                        f"🤝 <b>Referred By:</b> "
+                        f"{f'<code>{referred}</code>' if referred else 'None'}"
+                        "</blockquote>"
+                    )
+                except Exception:
+                    pass
             if not account.get("language"):
                 return await self.show(
                     message, ui._t(None, "choose_language"),
@@ -848,18 +867,29 @@ class CloneApp:
                 self.orders.insert_one(dict(order))
             except Exception as exc:
                 logger.error("clone %s order insert failed: %r", self.slot, exc)
+            # The store still sees every clone sale: one document in the shared
+            # collection, posted by the main bot to its own sales log.
+            sale_id = clone_sales.record(
+                self.db, owner_id=self.owner_id, slot=self.slot,
+                bot_username=self.username, buyer_id=user_id,
+                buyer_name=order["username"], country=order["country"],
+                country_code=code, number=number, price=final_price,
+                buyer_balance=fresh.get("balance"), server=2,
+                order_id=order["_id"],
+            )
+            if sale_id:
+                try:
+                    self.orders.update_one({"_id": order["_id"]},
+                                           {"$set": {"sales_id": sale_id}})
+                except Exception as exc:
+                    logger.error("clone %s order sale link failed: %r", self.slot, exc)
 
             await self.show(
                 cq.message,
                 ui.bought_text(fresh, row, number, final_price, server=2),
-                InlineKeyboardMarkup(inline_keyboard=[
-                    [ui.premium_button(text=ui._t(fresh, "btn_get_code"),
-                                       callback_data=f"cl_code:{order['_id']}"),
-                     ui.premium_button(text=ui._t(fresh, "btn_copy_number"),
-                                       copy_text=CopyTextButton(text=f"+{number.lstrip('+')}"))],
-                    [ui.premium_button(text=ui._t(fresh, "btn_menu"),
-                                       callback_data="cl_home")],
-                ]),
+                ui.bought_markup(fresh, handle=self.username, code_id=order["_id"],
+                                 number=number, back_cb="cl_home",
+                                 back_key="btn_menu", server=2),
             )
             await self.notify_owner(
                 "<h2>🛒 New Purchase</h2>"
@@ -903,6 +933,7 @@ class CloneApp:
                 return await cq.answer(ui._t(account, "code_wait"), show_alert=True)
             self.orders.update_one({"_id": order_id},
                                    {"$set": {"code": code, "code_at": ui_time()}})
+            clone_sales.attach_code(self.db, order.get("sales_id"), code, password)
             await self.show(
                 cq.message,
                 ui.code_text(account, order["number"], code, password),
@@ -1116,18 +1147,27 @@ class CloneApp:
             self.orders.insert_one(dict(order))
         except Exception as exc:
             logger.error("clone %s server1 order insert failed: %r", self.slot, exc)
+        sale_id = clone_sales.record(
+            self.db, owner_id=self.owner_id, slot=self.slot,
+            bot_username=self.username, buyer_id=user_id,
+            buyer_name=order["username"], country=order["country"],
+            country_code=order["country_code"], number=number, price=price,
+            buyer_balance=fresh.get("balance"), server=1, profit=profit,
+            store_price=store_price, order_id=order["_id"],
+        )
+        if sale_id:
+            try:
+                self.orders.update_one({"_id": order["_id"]},
+                                       {"$set": {"sales_id": sale_id}})
+            except Exception as exc:
+                logger.error("clone %s order sale link failed: %r", self.slot, exc)
 
         await self.show(
             cq.message,
             ui.bought_text(fresh, row, number, price, server=1),
-            InlineKeyboardMarkup(inline_keyboard=[
-                [ui.premium_button(text=ui._t(fresh, "btn_get_code"),
-                                   callback_data=f"cl_code:{order['_id']}"),
-                 ui.premium_button(text=ui._t(fresh, "btn_copy_number"),
-                                   copy_text=CopyTextButton(text=f"+{number.lstrip('+')}"))],
-                [ui.premium_button(text=ui._t(fresh, "btn_servers"),
-                                   callback_data="cl_buy")],
-            ]),
+            ui.bought_markup(fresh, handle=self.username, code_id=order["_id"],
+                             number=number, back_cb="cl_buy",
+                             back_key="btn_servers", server=1),
         )
         await self.notify_owner(
             "<h2>🛒 New Purchase — Server 1 (Main Server)</h2>"

@@ -71,7 +71,15 @@ class ApiDocsSwitchTests(unittest.TestCase):
         bot = source("bot.py")
         self.assertIn('docs_on = bool(features.get("api_docs_enabled", True))', bot)
         self.assertIn("store_on and docs_on", bot)
-        self.assertIn("elif docs_on:", bot)
+        self.assertIn("elif store_on:", bot)
+
+    def test_api_docs_button_is_never_full_width(self):
+        """Store ON → ``Store | API Docs``; store OFF → ``API Docs | More``."""
+        bot = source("bot.py")
+        block = bot[bot.index("def build_main_menu("):bot.index("async def show_main(")]
+        self.assertNotIn("rows.append([api_btn])", block)
+        self.assertIn("rows.append([store_btn, api_btn])", block)
+        self.assertIn("rows.append([api_btn, more_btn])", block)
 
     def test_callback_is_blocked_when_disabled(self):
         bot = source("bot.py")
