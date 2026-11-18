@@ -22,7 +22,7 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 - **Current-page marker always visible**: the page you are on stays highlighted as **`• 2 •`** in every numbered pager (Server 1, Server 2, Server 3 Telegram market, All-Apps OTP, Server 4) — the keyboard normaliser used to strip the `• … •` wrapper and turn the highlighted page into a plain page number
 - **API Docs is an admin switch**: **Admin → 📚 API Docs** (or **🎛️ Switches**) toggles the user dashboard button on/off; ON → the button is in the menu, OFF → it disappears and the callback answers "API Docs is currently unavailable". The same screen holds every other switch (SMM, WhatsApp, Store, Maintenance) and each change applies on the very next tap. The dashboard button is **never full width**: store ON → `🏪 Store | 📚 API Docs`, store OFF → `📚 API Docs | ➕ More`
 - **Provider privacy on every user screen**: buyers only ever see **TGA Store** — supplier / panel names (TGPVA, TG-Lion, TemporaSMS, LZT Market, SMM panels and their env vars) are admin-only. The Server 2 order card shows `Status: Purchased · TGA Store`, user-side errors say "service is busy / temporarily unavailable" instead of naming a provider, and `tests/test_provider_privacy.py` fails the build if a brand name creeps back into a user screen
-- **Real country flags everywhere**: `country_flags.py` maps a country name/ISO code (accents and provider spellings included) to the plain Unicode flag, and every country list — Server 1, Server 2, Server 3 (Telegram market and All-Apps OTP) and Server 4 — shows it in the button label and in the country/order screens. Flags are *restricted* custom emoji for bots (the id is accepted but never rendered), so a flag is deliberately kept as plain text instead of being wrapped in `<tg-emoji>` or turned into an invisible `icon_custom_emoji_id`; everything else keeps its Premium emoji
+- **Every country in the world shows its flag**: `country_flags.py` now carries the complete ISO 3166-1 table (all **249** countries and territories) plus every official name, alpha-3 code, provider spelling and stock suffix (`USA Virtual Numbers`, `Central African Rep.`, `Congo (DRC)`, `Congo (Republic)`, `Türkiye`, …), so Server 1, Server 2, Server 3 (Telegram market and All-Apps OTP) and Server 4 resolve **every** row — including the 48 names that used to render without a flag (China, Dominican Republic, Greenland, Bermuda, Åland Islands …) and the five codes missing from the bundled pack (BV, HM, MF, SJ, UM). Flags are *restricted* custom emoji for bots (the id is accepted but never rendered), so a flag stays plain Unicode text — that always renders — and `PREMIUM_FLAGS=1` switches every flag to `<tg-emoji>` for a bot that owns a usable flag pack; everything else keeps its Premium emoji
 - **Server 2 API keys from the admin panel**: TG-Lion (key + ID) and TGPVA keys are set from **Admin Panel → 🖥 Servers → 🔑 S2 API Keys**, stored in MongoDB and applied instantly (no redeploy); `TGLION_API_KEY` / `TGLION_ID` / `TGPVA_API_KEY` remain the fallback, only the last 4 characters are ever displayed, the raw message is deleted after saving, and the dashboard shows which source each key comes from
 - **Chat commands for every screen**: `/menu`, `/s1`, `/s2`, `/s3`, `/s4`, `/allapp`, `/ws` (WhatsApp), `/smm`, `/store`, `/profile` (`/account`, `/me`), `/recharge` and `/balance` open exactly the same screen as the matching button — each command sends one placeholder and then runs the real callback handler (`command_screens.open_screen`), so there is no duplicated render logic to keep in sync; `/s4tg` keeps the old straight-to-Telegram shortcut and the whole list is registered in Telegram's command menu
 - **`/ping`** reports live bot speed (Telegram API, database, event-loop lag, handler timings) with a FAST / NORMAL / SLOW badge plus the **DB cache hit-rate**
@@ -69,7 +69,7 @@ Keep production credentials out of source control. Existing integrations read cr
 
 ## Read & Generate Session (`More → 🔐 Read & Generate Session`)
 
-`session_tools.py` adds a session desk to the main bot. Every screen is
+`session_tools.py` adds a session desk to the main bot. **More → 🎉 Redeem → 🔐 Read & Generate Session** — one full-width button directly under Redeem. Every screen is
 translated into all five interface languages (`SESSION_TEXT` in `i18n.py`) and
 every label is **Code** — the word "OTP" never appears.
 
@@ -95,8 +95,22 @@ timeout each get their own neutral message; uploads over 4 MB are refused.
 `phone number → login Code → two-step password (only when the account has one)`
 runs on a fresh in-memory client. Success returns the same account in all three
 shapes in the chat — the StringSession itself as a copyable `<code>` block,
-`session.txt`, the Telethon `.session` file and a `.zip` with both files — plus
-the account name/username so the user can confirm it is the right one.
+`session.txt`, the Telethon `.session` file and a `.zip` with both files.
+
+The card on top names the account that was logged in: **number** (exactly as
+Telegram reports it), **name**, **@username** and **user ID**, so the user can
+confirm it is the right account before he uses the session.
+
+### 📱 Manage Devices
+
+Every session screen (right after a generation and on a read result) has a
+**Manage Devices** button. It reconnects with the same session and lists the
+account like Telegram's own *Active Sessions* screen: one block per device with
+**device name + system** (e.g. `iPhone 14 Pro · iOS 17.5`), the app, the country,
+when it was last active, and which one is **this device**. The account number,
+name and username sit at the top of the list. Every other device gets a
+**🚪 Remove** button (`ResetAuthorizationRequest`) and the list refreshes right
+after a removal.
 
 ### Privacy & cleanup
 
@@ -104,8 +118,9 @@ the account name/username so the user can confirm it is the right one.
   never posted to the admin log.
 * The login Code and the two-step password messages are deleted from the chat as
   soon as they are used.
-* A read source is kept in memory only for the **Read Again** window
-  (`READ_CACHE_TTL`, 15 minutes) and dropped when the user leaves the screen.
+* A read source — and the session of a freshly generated account, for
+  **Manage Devices** — is kept in memory only for the `READ_CACHE_TTL` window
+  (15 minutes) and dropped when the user leaves the screen.
 * Generated files and uploads live in a temporary directory that is removed in a
   `finally` block, whatever happens on Telegram's side.
 

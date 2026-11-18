@@ -619,10 +619,11 @@ def flag_for(name: str) -> str:
     n = norm(name)
     raw = _flag_cache.get(n) or _flag_cache.get(n.replace(" virtual", ""))
     raw = CUSTOM_FLAG_NAME_ALIASES.get(n, raw)
-    if raw:
+    if raw and raw != "🌍":
         return raw
-    # Unknown to the bundled tables: the shared plain-flag map may still know it.
-    return country_flags.flag(name) or "🌍"
+    # Every country in the world resolves through the shared plain-flag table,
+    # so a name the bundled marketplace list does not know still gets its flag.
+    return country_flags.flag(name) or raw or "🌍"
 
 
 def flag_unicode_id(name: str) -> str:

@@ -19,7 +19,6 @@ from command_screens import OPENING_SERVICE, open_screen
 import country_flags
 import sales_log
 from rich_messages import (
-    RESTRICTED_FLAG_EMOJI_IDS,
     TELEGRAM_EMOJI_ID,
     WHATSAPP_EMOJI_ID,
     tg_icon,
@@ -44,8 +43,10 @@ RATE_LIMIT_RETRY_DELAY = 3.0
 def flag_emoji(alpha2):
     """Return the Unicode country flag mapped in RestrictedEmoji.txt, or globe fallback."""
     a2 = str(alpha2 or "").strip().upper()
-    if len(a2) == 2 and a2 in RESTRICTED_FLAG_EMOJI_IDS:
-        return "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in a2)
+    if len(a2) == 2 and a2.isalpha():
+        # Every ISO code has a plain flag, even when the bundled flag pack has
+        # no entry for it (the pack stops at 248 countries).
+        return country_flags.flag_for_code(a2) or "🌍"
     return "🌍"
 
 LZT_COUNTRY_MAP = {

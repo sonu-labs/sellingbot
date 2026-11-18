@@ -1243,6 +1243,8 @@ async def more_menu(cq: CallbackQuery):
             InlineKeyboardButton(text=f"💸 {tr(user, 'transfer')}", callback_data="transfer_balance"),
         ],
         [InlineKeyboardButton(text=f"🎉 {tr(user, 'redeem')}", callback_data="redeem")],
+        [InlineKeyboardButton(
+            text=f"🔐 {tr(user, 'sess_menu_btn')}", callback_data="sess_menu")],
         [
             InlineKeyboardButton(text=f"📑 {tr(user, 'history')}", callback_data="history"),
             InlineKeyboardButton(text=f"📈 {tr(user, 'sales_log')}", url=f"https://t.me/{SALESLOG}"),
@@ -1261,8 +1263,6 @@ async def more_menu(cq: CallbackQuery):
                 user, has_bot=clone_system.owner_slot(settings_col, cq.from_user.id)
                 is not None),
             callback_data="myclone")],
-        [InlineKeyboardButton(
-            text=f"🔐 {tr(user, 'sess_menu_btn')}", callback_data="sess_menu")],
         [InlineKeyboardButton(text=f"⚙️ {tr(user, 'settings')}", callback_data="settings")],
         [InlineKeyboardButton(text=f"⬅️ {tr(user, 'back')}", callback_data="back_main")],
     ])
@@ -2048,7 +2048,7 @@ async def callback_buy_server2(cq: CallbackQuery):
     disc = get_user_discount(cq.from_user.id)
     for c in page_items:
         inr_price = apply_user_discount(c['price'] * USD_TO_INR, cq.from_user.id)
-        btn_text = f"{country_flags.label(c['name'])} (₹{inr_price:.2f})"
+        btn_text = f"{country_flags.label(c['name'], c['code'])} (₹{inr_price:.2f})"
         kb.button(text=btn_text, callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
     kb.adjust(2)
     
@@ -2132,7 +2132,7 @@ async def srv2_do_search(msg: Message, state: FSMContext):
     kb = InlineKeyboardBuilder()
     for c in results[:20]:
         inr_price = apply_user_discount(c['price'] * USD_TO_INR, msg.from_user.id)
-        kb.button(text=f"{country_flags.label(c['name'])} (₹{inr_price:.2f})", callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
+        kb.button(text=f"{country_flags.label(c['name'], c['code'])} (₹{inr_price:.2f})", callback_data=f"srv2_info:{c['code']}:{c['price']:.4f}")
     kb.adjust(2)
     
     # Large buttons for search results navigation
@@ -2168,8 +2168,8 @@ async def srv2_country_info(cq: CallbackQuery):
 
     disc_line = f"<br>🏷️ <b>VIP Discount:</b> <code>{disc:g}% OFF</code>" if disc > 0 else ""
     text = (
-        f"<h2>{tg_icon()} {country_flags.label(c_data['name'])} — Server 2</h2>"
-        f"<blockquote>🌐 <b>Country:</b> {country_flags.label(c_data['name'])}<br>"
+        f"<h2>{tg_icon()} {country_flags.label(c_data['name'], c_data.get('code'))} — Server 2</h2>"
+        f"<blockquote>🌐 <b>Country:</b> {country_flags.label(c_data['name'], c_data.get('code'))}<br>"
         f"🏷️ <b>Price:</b> <code>₹{inr_price:.2f}</code>{disc_line}<br>"
         f"📦 <b>Available Stock:</b> <code>{c_data['qty']} pcs</code><br>"
         f"⚡ <b>Delivery:</b> Instant Number + OTP + 2FA</blockquote>"

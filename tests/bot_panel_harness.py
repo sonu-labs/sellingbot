@@ -1315,7 +1315,14 @@ async def main():
     assert "sess_menu" in more_rows, more_rows
     assert any("Read & Generate Session" in b.text
                for row in more.message.reply_markup.inline_keyboard for b in row)
-    print("SESSION MENU ROW OK")
+    # The session button is the row directly under Redeem and it is full width.
+    rows = more.message.reply_markup.inline_keyboard
+    redeem_index = next(i for i, row in enumerate(rows)
+                        if any(b.callback_data == "redeem" for b in row))
+    session_row = rows[redeem_index + 1]
+    assert len(session_row) == 1, [b.text for b in session_row]
+    assert session_row[0].callback_data == "sess_menu", session_row[0].callback_data
+    print("SESSION MENU ROW OK (below Redeem, full width)")
 
     session_menu = await invoke_callback("sess_menu")
     assert "Read" in session_menu.message.text and "Generate" in session_menu.message.text

@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -374,7 +375,7 @@ class WiringTests(unittest.TestCase):
 
     def test_temp_files_are_always_cleaned(self):
         text = source("session_tools.py")
-        self.assertEqual(text.count("_cleanup_dir(workdir)"), 3)
+        self.assertEqual(text.count("_cleanup_dir(workdir)"), 5)
         self.assertNotIn("sesscache", text)
 
     def test_sessions_are_never_logged(self):
@@ -761,6 +762,301 @@ class ReadFlowTests(unittest.IsolatedAsyncioTestCase):
         msg = _Msg(FAKE_STRING)
         await _invoke(self.dp, "on_read_text", msg, self.state, self.storage, self.key)
         self.assertIn("No Code Yet", msg.replies[-1][0])
+
+
+
+
+# ==========================================================================
+#  Manage Devices: the user must see which device is logged in
+# ==========================================================================
+class _FakeAuth:
+    def __init__(self, hash, device_model, platform, system, app, country,
+                 ip="1.2.3.4", current=False, active=None, created=None):
+        self.hash = hash
+        self.device_model = device_model
+        self.platform = platform
+        self.system_version = system
+        self.app_name = app
+        self.country = country
+        self.ip = ip
+        self.current = current
+        self.date_active = active or datetime(2026, 10, 30, 12, 0, tzinfo=timezone.utc)
+        self.date_created = created or datetime(2026, 1, 5, 9, 0, tzinfo=timezone.utc)
+
+
+class _DeviceClient:
+    """Fake Telethon client that answers GetAuthorizationsRequest.
+
+    The account state lives on the class, so a removed device stays removed when
+    the flow reconnects for the refreshed screen (like the real Telegram does).
+    """
+
+    instances: list = []
+    removed: list = []
+
+    @classmethod
+    def reset_account(cls):
+        cls.instances = []
+        cls.removed = []
+        cls.authorizations = [
+            _FakeAuth(111, "iPhone 14 Pro", "iOS", "iOS 17.5", "Telegram iOS",
+                      "India", current=True),
+            _FakeAuth(222, "Samsung Galaxy S23", "Android", "Android 14",
+                      "Telegram", "India"),
+            _FakeAuth(333, "Desktop", "Windows", "Windows 11", "Telegram Desktop",
+                      "United Arab Emirates"),
+        ]
+
+    def __init__(self, *args, **kwargs):
+        if not hasattr(_DeviceClient, "authorizations"):
+            _DeviceClient.reset_account()
+        self.authorizations = _DeviceClient.authorizations
+        self.me = SimpleNamespace(id=777, first_name="Ravi", last_name="K",
+                                  username="ravi", phone="919876543210")
+        self.disconnected = False
+        self.reset = _DeviceClient.removed
+
+    async def connect(self):
+        return True
+
+    async def is_user_authorized(self):
+        return True
+
+    async def get_me(self):
+        return self.me
+
+    async def __call__(self, request):
+        from telethon.tl.functions.account import GetAuthorizationsRequest, ResetAuthorizationRequest
+
+        if isinstance(request, GetAuthorizationsRequest):
+            return SimpleNamespace(authorizations=self.authorizations)
+        if isinstance(request, ResetAuthorizationRequest):
+            self.reset.append(request.hash)
+            self.authorizations = [a for a in self.authorizations
+                                   if a.hash != request.hash]
+            _DeviceClient.authorizations = self.authorizations
+            return True
+        raise AssertionError(f"unexpected request {request!r}")
+
+    async def disconnect(self):
+        self.disconnected = True
+
+
+class DeviceScreenTests(unittest.TestCase):
+    def setUp(self):
+        self.devices = [
+            {"hash": 111, "name": "iPhone 14 Pro", "platform": "iOS",
+             "system": "iOS 17.5", "app": "Telegram iOS", "country": "India",
+             "current": True, "active": datetime(2026, 10, 30, 12, 0,
+                                                 tzinfo=timezone.utc)},
+            {"hash": 222, "name": "Samsung Galaxy S23", "platform": "Android",
+             "system": "Android 14", "app": "Telegram", "country": "India",
+             "current": False, "active": datetime(2026, 10, 29, 8, 30,
+                                                  tzinfo=timezone.utc)},
+        ]
+        self.account = {"id": 777, "name": "Ravi K", "username": "ravi",
+                        "phone": "919876543210"}
+
+    def test_device_label_carries_the_device_name(self):
+        self.assertEqual(st.device_name(self.devices[0]), "iPhone 14 Pro · iOS 17.5")
+        self.assertEqual(st.device_name(self.devices[1]), "Samsung Galaxy S23 · Android 14")
+        self.assertEqual(st.device_name({}), "")
+
+    def test_screen_lists_every_device_with_its_name(self):
+        for lang in LANGS:
+            text = st.devices_text({"language": lang}, self.devices, self.account)
+            self.assertIn("iPhone 14 Pro", text)
+            self.assertIn("Samsung Galaxy S23", text)
+            self.assertIn("+919876543210", text)          # number is visible
+            self.assertIn("Ravi K", text)
+            self.assertIn("@ravi", text)
+            self.assertEqual(text.count("<h2>"), 1, lang)
+
+    def test_current_device_is_marked(self):
+        text = st.devices_text({}, self.devices, self.account)
+        self.assertIn(st._t({}, "sess_dev_current"), text)
+
+    def test_every_other_device_gets_a_remove_button(self):
+        markup = st.devices_markup({}, self.devices)
+        kick = [b.callback_data for row in markup.inline_keyboard for b in row
+                if (b.callback_data or "").startswith(st.CALLBACK_KICK + ":")]
+        self.assertEqual(kick, [f"{st.CALLBACK_KICK}:222"])   # never the current one
+
+    def test_no_devices_says_so(self):
+        text = st.devices_text({}, [], self.account)
+        self.assertIn(st._t({}, "sess_dev_none")[:20], text)
+
+    def test_done_screen_shows_number_name_username_and_id(self):
+        me = SimpleNamespace(id=777, first_name="Ravi", last_name="K",
+                             username="ravi", phone="919876543210")
+        text = st.done_text({}, "+919876543210", me)
+        for needle in ("+919876543210", "Ravi K", "@ravi", "777"):
+            self.assertIn(needle, text)
+        markup = st.done_markup({})
+        self.assertIn(st.CALLBACK_DEVICES,
+                      [b.callback_data for row in markup.inline_keyboard for b in row])
+
+    def test_read_result_also_offers_the_device_list(self):
+        markup = st.code_markup({}, "12345")
+        self.assertIn(st.CALLBACK_DEVICES,
+                      [b.callback_data for row in markup.inline_keyboard for b in row])
+
+
+class DeviceNetworkTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        _DeviceClient.reset_account()
+        self._real = st._telethon
+        self.clients = []
+
+        def factory():
+            def make(*args, **kwargs):
+                client = _DeviceClient(*args, **kwargs)
+                self.clients.append(client)
+                return client
+
+            class _String:
+                def __init__(self, value=""):
+                    self.value = value
+
+            return make, _String, _FakeSQLiteSession
+
+        st._telethon = factory
+
+    async def asyncTearDown(self):
+        st._telethon = self._real
+
+    async def test_devices_are_listed_with_their_names(self):
+        result = await st.list_devices(FAKE_STRING, api_id=1, api_hash="h")
+        self.assertEqual(result["error"], "")
+        names = [d["name"] for d in result["devices"]]
+        self.assertIn("iPhone 14 Pro", names)
+        self.assertIn("Samsung Galaxy S23", names)
+        self.assertTrue(result["devices"][0]["current"])       # current first
+        self.assertEqual(result["account"]["phone"], "919876543210")
+        self.assertTrue(self.clients[0].disconnected)
+
+    async def test_a_device_can_be_removed(self):
+        ok = await st.terminate_device(FAKE_STRING, 222, api_id=1, api_hash="h")
+        self.assertTrue(ok)
+        self.assertEqual(self.clients[0].reset, [222])
+        self.assertTrue(self.clients[0].disconnected)
+
+    async def test_a_broken_session_never_raises(self):
+        def factory():
+            def make(*args, **kwargs):
+                raise RuntimeError("boom")
+
+            return make, None, None
+
+        st._telethon = factory
+        result = await st.list_devices(FAKE_STRING, api_id=1, api_hash="h")
+        self.assertEqual(result["devices"], [])
+        self.assertTrue(result["error"])
+        self.assertFalse(await st.terminate_device(FAKE_STRING, 1, api_id=1, api_hash="h"))
+
+
+class DeviceFlowTests(unittest.IsolatedAsyncioTestCase):
+    """End to end: generate a session, then open and use Manage Devices."""
+
+    async def asyncSetUp(self):
+        self._real = st._telethon
+        st._telethon = _telethon_stub
+        self._env = (os.environ.get("API_ID"), os.environ.get("API_HASH"))
+        os.environ["API_ID"] = "12345"
+        os.environ["API_HASH"] = "abcdef"
+        _FlowClient.instances.clear()
+        _FlowClient.needs_password = False
+        _DeviceClient.reset_account()
+        self.storage = MemoryStorage()
+        self.key = StorageKey(bot_id=7, chat_id=BUYER_ID, user_id=BUYER_ID)
+        self.state = FSMContext(storage=self.storage, key=self.key)
+        self.dp = Dispatcher(storage=self.storage)
+        st.register_session_handlers(self.dp, bot=_FakeBot(), users_col=_FlowUsers())
+
+    async def asyncTearDown(self):
+        st._telethon = self._real
+        for name, value in zip(("API_ID", "API_HASH"), self._env):
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
+        await self.state.clear()
+
+    async def _generate(self):
+        await self.state.set_state(st.SessionStates.phone)
+        await _invoke(self.dp, "on_phone", _Msg("+919876543210"), self.state,
+                      self.storage, self.key)
+        reply = _Msg("44556")
+        await _invoke(self.dp, "on_code", reply, self.state, self.storage, self.key)
+        return reply
+
+    async def _callback(self, data):
+        call = _DeviceCall(data)
+        for handler in self.dp.callback_query.handlers:
+            matched = True
+            for flt in handler.filters:
+                try:
+                    if not await flt.call(call):
+                        matched = False
+                        break
+                except Exception:
+                    matched = False
+                    break
+            if matched:
+                kwargs = {"state": self.state} if "state" in handler.params else {}
+                await handler.call(call, **kwargs)
+                return call
+        raise AssertionError(f"no callback handler matched {data!r}")
+
+    async def test_devices_open_after_generation_and_a_kick_refreshes_the_screen(self):
+        await self._generate()
+        st._telethon = _device_stub               # the session is already cached
+        call = await self._callback(st.CALLBACK_DEVICES)
+        text = call.message.replies[-1][0]
+        self.assertIn("iPhone 14 Pro", text)
+        self.assertIn("Samsung Galaxy S23", text)
+        self.assertIn("+919876543210", text)
+
+        kick = await self._callback(f"{st.CALLBACK_KICK}:222")
+        self.assertTrue(any(222 in c.reset for c in _DeviceClient.instances))
+        self.assertTrue(any(c.disconnected for c in _DeviceClient.instances))
+        self.assertNotIn("Samsung Galaxy S23", kick.message.replies[-1][0])
+        self.assertIn("iPhone 14 Pro", kick.message.replies[-1][0])
+
+    async def test_devices_without_a_session_prompt_the_menu(self):
+        call = await self._callback(st.CALLBACK_DEVICES)
+        self.assertIn(st._t({}, "sess_expired")[:20], call.message.replies[-1][0])
+
+
+class _DeviceCall:
+    def __init__(self, data):
+        self.id = "cb"
+        self.data = data
+        self.from_user = SimpleNamespace(id=BUYER_ID, username="buyer",
+                                         first_name="Buyer", full_name="Buyer")
+        self.message = _Msg()
+        self.toasts = []
+
+    async def answer(self, text=None, show_alert=False, **kwargs):
+        self.toasts.append((text, show_alert))
+
+
+def _device_stub():
+    class _String:
+        def __init__(self, value=""):
+            self.value = value
+
+        @classmethod
+        def save(cls, session):
+            return FAKE_STRING
+
+    def make(*args, **kwargs):
+        client = _DeviceClient(*args, **kwargs)
+        _DeviceClient.last = client
+        _DeviceClient.instances.append(client)
+        return client
+
+    return make, _String, _FakeSQLiteSession
 
 
 if __name__ == "__main__":
