@@ -332,6 +332,642 @@ TEXT = {
     },
 }
 
+# =============== Read & Generate Session (More menu) =================
+# Same five languages as the rest of the interface. ``{code}``, ``{phone}``,
+# ``{reason}`` … are filled by ``session_tools``. The word is always "Code",
+# never "OTP", in every language.
+SESSION_TEXT = {
+    "en": {
+        "sess_menu_btn": "Read & Generate Session",
+        "sess_title": (
+            "<h2>🔐 Read &amp; Generate Session</h2>"
+            "<blockquote>📥 <b>Read Code</b> — send a session and get the newest "
+            "<b>Code</b> of that account.<br>"
+            "📤 <b>Generate Session</b> — give your number and get "
+            "<b>StringSession</b>, <b>.session</b> and <b>.zip</b>.</blockquote>"
+            "<blockquote>🔒 <i>Your session is used only for this request. "
+            "Nothing is saved and nothing is shared.</i></blockquote>"
+        ),
+        "sess_read_btn": "Read Code",
+        "sess_gen_btn": "Generate Session",
+        "sess_tools_btn": "Session Tools",
+        "sess_more_btn": "More",
+        "sess_read_prompt": (
+            "<h2>📥 Read Code</h2>"
+            "<blockquote>Send the account session in any shape:<br>"
+            "• <b>StringSession</b> — paste the whole string<br>"
+            "• <b>.session</b> file<br>"
+            "• <b>.zip</b> that has a <b>.session</b> inside<br>"
+            "• <b>.txt</b> with the StringSession inside</blockquote>"
+            "<p>👇 <i>One session per message.</i></p>"
+        ),
+        "sess_code_title": (
+            "<h2>✅ Code Received</h2>"
+            "<blockquote>🔑 <b>Code:</b> <code>{code}</code>{when}</blockquote>"
+            "<p>👇 <i>Use it to log in now — never share it with anyone.</i></p>"
+        ),
+        "sess_code_when": "<br>🕒 <b>Received:</b> <code>{when}</code>",
+        "sess_copy_code": "Copy Code",
+        "sess_read_again": "Read Again",
+        "sess_no_code": (
+            "<h2>⌛ No Code Yet</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "🔁 Request a new login Code in the Telegram app, then tap "
+            "<b>Read Again</b>.</blockquote>"
+        ),
+        "sess_read_error": (
+            "<h2>❌ Session Not Read</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "📄 Send it again: StringSession, <b>.session</b>, <b>.zip</b> "
+            "or <b>.txt</b>.</blockquote>"
+        ),
+        "sess_reason_unauthorized": "This session is no longer logged in.",
+        "sess_reason_empty": "The service chat has no Code for this account yet.",
+        "sess_reason_timeout": "Telegram did not answer in time.",
+        "sess_reason_generic": "The session could not be read.",
+        "sess_phone_prompt": (
+            "<h2>📤 Generate Session</h2>"
+            "<blockquote>📱 Send the phone number of the account with the "
+            "country code.<br>Example: <code>+919876543210</code></blockquote>"
+            "<p>👇 <i>Telegram will send a login Code to that account.</i></p>"
+        ),
+        "sess_phone_bad": (
+            "<h2>❌ Wrong Number</h2>"
+            "<blockquote>💬 Send it with the country code, for example "
+            "<code>+919876543210</code>.</blockquote>"
+        ),
+        "sess_code_prompt": (
+            "<h2>🔑 Enter The Code</h2>"
+            "<blockquote>📱 <b>Number:</b> <code>{phone}</code><br>"
+            "💬 Send the login <b>Code</b> that Telegram sent you.</blockquote>"
+            "<p>👇 <i>Digits only, for example <code>12345</code>.</i></p>"
+        ),
+        "sess_code_bad": (
+            "<h2>❌ Wrong Code</h2>"
+            "<blockquote>💬 That Code is not correct. Send the newest one.</blockquote>"
+        ),
+        "sess_pass_prompt": (
+            "<h2>🔐 Two-Step Password</h2>"
+            "<blockquote>This account has two-step verification.<br>"
+            "💬 Send the two-step password to finish.</blockquote>"
+            "<p>👇 <i>Your message is deleted right after it is used.</i></p>"
+        ),
+        "sess_pass_bad": (
+            "<h2>❌ Wrong Password</h2>"
+            "<blockquote>💬 That password is not correct. Send it again.</blockquote>"
+        ),
+        "sess_done": (
+            "<h2>✅ Session Generated</h2>"
+            "<blockquote>📱 <b>Number:</b> <code>{phone}</code><br>"
+            "👤 <b>Name:</b> {name}<br>"
+            "🔗 <b>Username:</b> {username}</blockquote>"
+            "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
+            "🗂 <b>.session</b> — Telethon session file<br>"
+            "📦 <b>.zip</b> — both files together</blockquote>"
+            "<p>⚠️ <i>Keep these files private. Anyone who has them can use "
+            "the account.</i></p>"
+        ),
+        "sess_string_msg": (
+            "<blockquote>📄 <b>StringSession</b><br><code>{string}</code></blockquote>"
+            "<p>⚠️ <i>Anyone with this string can use the account.</i></p>"
+        ),
+        "sess_cap_txt": "StringSession (text file)",
+        "sess_cap_session": "Telethon .session file",
+        "sess_cap_zip": ".session + .txt in one zip",
+        "sess_gen_again": "Generate Another",
+        "sess_gen_failed": (
+            "<h2>❌ Session Not Generated</h2>"
+            "<blockquote>💬 Telegram refused this login. Start again.</blockquote>"
+        ),
+        "sess_busy": (
+            "<h2>🛠 Service Unavailable</h2>"
+            "<blockquote>💬 Session tools are temporarily unavailable. "
+            "Please try again later.</blockquote>"
+        ),
+        "sess_expired": (
+            "<h2>⌛ Request Expired</h2>"
+            "<blockquote>💬 Start the tool again from the menu.</blockquote>"
+        ),
+        "sess_file_bad": (
+            "<h2>❌ No Session In File</h2>"
+            "<blockquote>💬 Send a <b>.session</b> file, a <b>.zip</b> with a "
+            "session inside, or a <b>.txt</b> with the StringSession.</blockquote>"
+        ),
+        "sess_file_big": (
+            "<h2>❌ File Too Big</h2>"
+            "<blockquote>💬 Send a session file under 4 MB.</blockquote>"
+        ),
+        "sess_text_bad": (
+            "<h2>❌ Empty Session</h2>"
+            "<blockquote>💬 Send the session as text or as a file.</blockquote>"
+        ),
+        "sess_cancelled": "Cancelled",
+    },
+    "ru": {
+        "sess_menu_btn": "Чтение и создание сессии",
+        "sess_title": (
+            "<h2>🔐 Чтение и создание сессии</h2>"
+            "<blockquote>📥 <b>Прочитать код</b> — отправьте сессию и получите "
+            "новейший <b>код</b> этого аккаунта.<br>"
+            "📤 <b>Создать сессию</b> — укажите номер и получите "
+            "<b>StringSession</b>, <b>.session</b> и <b>.zip</b>.</blockquote>"
+            "<blockquote>🔒 <i>Сессия используется только для этого запроса. "
+            "Ничего не сохраняется и не передаётся.</i></blockquote>"
+        ),
+        "sess_read_btn": "Прочитать код",
+        "sess_gen_btn": "Создать сессию",
+        "sess_tools_btn": "Сессии",
+        "sess_more_btn": "Ещё",
+        "sess_read_prompt": (
+            "<h2>📥 Прочитать код</h2>"
+            "<blockquote>Отправьте сессию аккаунта в любом виде:<br>"
+            "• <b>StringSession</b> — вставьте строку целиком<br>"
+            "• файл <b>.session</b><br>"
+            "• <b>.zip</b> с файлом <b>.session</b> внутри<br>"
+            "• <b>.txt</b> со StringSession внутри</blockquote>"
+            "<p>👇 <i>Одна сессия за сообщение.</i></p>"
+        ),
+        "sess_code_title": (
+            "<h2>✅ Код получен</h2>"
+            "<blockquote>🔑 <b>Код:</b> <code>{code}</code>{when}</blockquote>"
+            "<p>👇 <i>Войдите сейчас и никому не передавайте код.</i></p>"
+        ),
+        "sess_code_when": "<br>🕒 <b>Получен:</b> <code>{when}</code>",
+        "sess_copy_code": "Копировать код",
+        "sess_read_again": "Прочитать снова",
+        "sess_no_code": (
+            "<h2>⌛ Кода пока нет</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "🔁 Запросите новый код в приложении Telegram и нажмите "
+            "<b>Прочитать снова</b>.</blockquote>"
+        ),
+        "sess_read_error": (
+            "<h2>❌ Сессия не прочитана</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "📄 Отправьте снова: StringSession, <b>.session</b>, <b>.zip</b> "
+            "или <b>.txt</b>.</blockquote>"
+        ),
+        "sess_reason_unauthorized": "Эта сессия больше не авторизована.",
+        "sess_reason_empty": "У сервисного чата ещё нет кода для этого аккаунта.",
+        "sess_reason_timeout": "Telegram не ответил вовремя.",
+        "sess_reason_generic": "Не удалось прочитать сессию.",
+        "sess_phone_prompt": (
+            "<h2>📤 Создать сессию</h2>"
+            "<blockquote>📱 Отправьте номер аккаунта с кодом страны.<br>"
+            "Пример: <code>+919876543210</code></blockquote>"
+            "<p>👇 <i>Telegram отправит код на этот аккаунт.</i></p>"
+        ),
+        "sess_phone_bad": (
+            "<h2>❌ Неверный номер</h2>"
+            "<blockquote>💬 Отправьте его с кодом страны, например "
+            "<code>+919876543210</code>.</blockquote>"
+        ),
+        "sess_code_prompt": (
+            "<h2>🔑 Введите код</h2>"
+            "<blockquote>📱 <b>Номер:</b> <code>{phone}</code><br>"
+            "💬 Отправьте <b>код</b> входа, который прислал Telegram.</blockquote>"
+            "<p>👇 <i>Только цифры, например <code>12345</code>.</i></p>"
+        ),
+        "sess_code_bad": (
+            "<h2>❌ Неверный код</h2>"
+            "<blockquote>💬 Код не подходит. Отправьте новейший.</blockquote>"
+        ),
+        "sess_pass_prompt": (
+            "<h2>🔐 Пароль двух шагов</h2>"
+            "<blockquote>У аккаунта включена двухшаговая проверка.<br>"
+            "💬 Отправьте пароль, чтобы завершить.</blockquote>"
+            "<p>👇 <i>Сообщение удаляется сразу после использования.</i></p>"
+        ),
+        "sess_pass_bad": (
+            "<h2>❌ Неверный пароль</h2>"
+            "<blockquote>💬 Пароль не подходит. Отправьте снова.</blockquote>"
+        ),
+        "sess_done": (
+            "<h2>✅ Сессия создана</h2>"
+            "<blockquote>📱 <b>Номер:</b> <code>{phone}</code><br>"
+            "👤 <b>Имя:</b> {name}<br>"
+            "🔗 <b>Юзернейм:</b> {username}</blockquote>"
+            "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
+            "🗂 <b>.session</b> — файл сессии Telethon<br>"
+            "📦 <b>.zip</b> — оба файла вместе</blockquote>"
+            "<p>⚠️ <i>Храните файлы при себе. Любой с ними получит доступ "
+            "к аккаунту.</i></p>"
+        ),
+        "sess_string_msg": (
+            "<blockquote>📄 <b>StringSession</b><br><code>{string}</code></blockquote>"
+            "<p>⚠️ <i>Любой с этой строкой получит доступ к аккаунту.</i></p>"
+        ),
+        "sess_cap_txt": "StringSession (текстовый файл)",
+        "sess_cap_session": "Файл .session Telethon",
+        "sess_cap_zip": ".session и .txt одним архивом",
+        "sess_gen_again": "Создать ещё",
+        "sess_gen_failed": (
+            "<h2>❌ Сессия не создана</h2>"
+            "<blockquote>💬 Telegram отклонил вход. Начните заново.</blockquote>"
+        ),
+        "sess_busy": (
+            "<h2>🛠 Сервис недоступен</h2>"
+            "<blockquote>💬 Инструменты сессий временно недоступны. "
+            "Попробуйте позже.</blockquote>"
+        ),
+        "sess_expired": (
+            "<h2>⌛ Запрос истёк</h2>"
+            "<blockquote>💬 Запустите инструмент снова из меню.</blockquote>"
+        ),
+        "sess_file_bad": (
+            "<h2>❌ В файле нет сессии</h2>"
+            "<blockquote>💬 Отправьте файл <b>.session</b>, <b>.zip</b> с "
+            "сессией внутри или <b>.txt</b> со StringSession.</blockquote>"
+        ),
+        "sess_file_big": (
+            "<h2>❌ Файл слишком большой</h2>"
+            "<blockquote>💬 Отправьте файл сессии меньше 4 МБ.</blockquote>"
+        ),
+        "sess_text_bad": (
+            "<h2>❌ Пустая сессия</h2>"
+            "<blockquote>💬 Отправьте сессию текстом или файлом.</blockquote>"
+        ),
+        "sess_cancelled": "Отменено",
+    },
+    "ar": {
+        "sess_menu_btn": "قراءة وإنشاء الجلسة",
+        "sess_title": (
+            "<h2>🔐 قراءة وإنشاء الجلسة</h2>"
+            "<blockquote>📥 <b>قراءة الرمز</b> — أرسل الجلسة واحصل على أحدث "
+            "<b>رمز</b> لهذا الحساب.<br>"
+            "📤 <b>إنشاء جلسة</b> — أرسل رقمك واحصل على "
+            "<b>StringSession</b> و<b>.session</b> و<b>.zip</b>.</blockquote>"
+            "<blockquote>🔒 <i>تُستخدم جلستك لهذا الطلب فقط. لا يتم حفظ أي شيء "
+            "ولا مشاركته.</i></blockquote>"
+        ),
+        "sess_read_btn": "قراءة الرمز",
+        "sess_gen_btn": "إنشاء جلسة",
+        "sess_tools_btn": "أدوات الجلسة",
+        "sess_more_btn": "المزيد",
+        "sess_read_prompt": (
+            "<h2>📥 قراءة الرمز</h2>"
+            "<blockquote>أرسل جلسة الحساب بأي شكل:<br>"
+            "• <b>StringSession</b> — الصق النص كاملاً<br>"
+            "• ملف <b>.session</b><br>"
+            "• <b>.zip</b> يحتوي على <b>.session</b> بداخله<br>"
+            "• <b>.txt</b> يحتوي على StringSession</blockquote>"
+            "<p>👇 <i>جلسة واحدة لكل رسالة.</i></p>"
+        ),
+        "sess_code_title": (
+            "<h2>✅ تم استلام الرمز</h2>"
+            "<blockquote>🔑 <b>الرمز:</b> <code>{code}</code>{when}</blockquote>"
+            "<p>👇 <i>استخدمه الآن ولا تشاركه مع أي شخص.</i></p>"
+        ),
+        "sess_code_when": "<br>🕒 <b>وقت الاستلام:</b> <code>{when}</code>",
+        "sess_copy_code": "نسخ الرمز",
+        "sess_read_again": "قراءة مرة أخرى",
+        "sess_no_code": (
+            "<h2>⌛ لا يوجد رمز بعد</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "🔁 اطلب رمزاً جديداً في تطبيق Telegram ثم اضغط "
+            "<b>قراءة مرة أخرى</b>.</blockquote>"
+        ),
+        "sess_read_error": (
+            "<h2>❌ لم تُقرأ الجلسة</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "📄 أرسلها مرة أخرى: StringSession أو <b>.session</b> أو "
+            "<b>.zip</b> أو <b>.txt</b>.</blockquote>"
+        ),
+        "sess_reason_unauthorized": "هذه الجلسة لم تعد مسجلة الدخول.",
+        "sess_reason_empty": "لا يوجد رمز لهذا الحساب في محادثة الخدمة بعد.",
+        "sess_reason_timeout": "لم يجب Telegram في الوقت المناسب.",
+        "sess_reason_generic": "تعذر قراءة الجلسة.",
+        "sess_phone_prompt": (
+            "<h2>📤 إنشاء جلسة</h2>"
+            "<blockquote>📱 أرسل رقم هاتف الحساب مع رمز الدولة.<br>"
+            "مثال: <code>+919876543210</code></blockquote>"
+            "<p>👇 <i>سيرسل Telegram رمزاً إلى هذا الحساب.</i></p>"
+        ),
+        "sess_phone_bad": (
+            "<h2>❌ رقم غير صحيح</h2>"
+            "<blockquote>💬 أرسله مع رمز الدولة، مثل "
+            "<code>+919876543210</code>.</blockquote>"
+        ),
+        "sess_code_prompt": (
+            "<h2>🔑 أدخل الرمز</h2>"
+            "<blockquote>📱 <b>الرقم:</b> <code>{phone}</code><br>"
+            "💬 أرسل <b>رمز</b> الدخول الذي أرسله Telegram.</blockquote>"
+            "<p>👇 <i>الأرقام فقط، مثل <code>12345</code>.</i></p>"
+        ),
+        "sess_code_bad": (
+            "<h2>❌ رمز غير صحيح</h2>"
+            "<blockquote>💬 هذا الرمز غير صحيح. أرسل الأحدث.</blockquote>"
+        ),
+        "sess_pass_prompt": (
+            "<h2>🔐 كلمة مرور الخطوتين</h2>"
+            "<blockquote>هذا الحساب محمي بالتحقق بخطوتين.<br>"
+            "💬 أرسل كلمة المرور لإكمال العملية.</blockquote>"
+            "<p>👇 <i>تُحذف رسالتك فور استخدامها.</i></p>"
+        ),
+        "sess_pass_bad": (
+            "<h2>❌ كلمة مرور خاطئة</h2>"
+            "<blockquote>💬 كلمة المرور غير صحيحة. أرسلها مرة أخرى.</blockquote>"
+        ),
+        "sess_done": (
+            "<h2>✅ تم إنشاء الجلسة</h2>"
+            "<blockquote>📱 <b>الرقم:</b> <code>{phone}</code><br>"
+            "👤 <b>الاسم:</b> {name}<br>"
+            "🔗 <b>اسم المستخدم:</b> {username}</blockquote>"
+            "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
+            "🗂 <b>.session</b> — ملف جلسة Telethon<br>"
+            "📦 <b>.zip</b> — الملفان معاً</blockquote>"
+            "<p>⚠️ <i>احتفظ بهذه الملفات لنفسك. من يملكها يستطيع استخدام "
+            "الحساب.</i></p>"
+        ),
+        "sess_string_msg": (
+            "<blockquote>📄 <b>StringSession</b><br><code>{string}</code></blockquote>"
+            "<p>⚠️ <i>من يملك هذا النص يستطيع استخدام الحساب.</i></p>"
+        ),
+        "sess_cap_txt": "StringSession (ملف نصي)",
+        "sess_cap_session": "ملف .session من Telethon",
+        "sess_cap_zip": ".session و .txt في ملف واحد",
+        "sess_gen_again": "إنشاء أخرى",
+        "sess_gen_failed": (
+            "<h2>❌ لم تُنشأ الجلسة</h2>"
+            "<blockquote>💬 رفض Telegram هذا الدخول. ابدأ من جديد.</blockquote>"
+        ),
+        "sess_busy": (
+            "<h2>🛠 الخدمة غير متاحة</h2>"
+            "<blockquote>💬 أدوات الجلسة غير متاحة مؤقتاً. حاول لاحقاً.</blockquote>"
+        ),
+        "sess_expired": (
+            "<h2>⌛ انتهى الطلب</h2>"
+            "<blockquote>💬 ابدأ الأداة من القائمة مرة أخرى.</blockquote>"
+        ),
+        "sess_file_bad": (
+            "<h2>❌ لا توجد جلسة في الملف</h2>"
+            "<blockquote>💬 أرسل ملف <b>.session</b> أو <b>.zip</b> يحتوي على "
+            "جلسة أو <b>.txt</b> يحتوي على StringSession.</blockquote>"
+        ),
+        "sess_file_big": (
+            "<h2>❌ الملف كبير جداً</h2>"
+            "<blockquote>💬 أرسل ملف جلسة أقل من 4 ميغابايت.</blockquote>"
+        ),
+        "sess_text_bad": (
+            "<h2>❌ جلسة فارغة</h2>"
+            "<blockquote>💬 أرسل الجلسة كنص أو كملف.</blockquote>"
+        ),
+        "sess_cancelled": "تم الإلغاء",
+    },
+    "zh": {
+        "sess_menu_btn": "读取与生成会话",
+        "sess_title": (
+            "<h2>🔐 读取与生成会话</h2>"
+            "<blockquote>📥 <b>读取验证码</b> — 发送会话，获取该账号最新的"
+            "<b>验证码</b>。<br>"
+            "📤 <b>生成会话</b> — 输入号码，获取 <b>StringSession</b>、"
+            "<b>.session</b> 和 <b>.zip</b>。</blockquote>"
+            "<blockquote>🔒 <i>会话仅用于本次请求，不会保存，也不会分享。</i></blockquote>"
+        ),
+        "sess_read_btn": "读取验证码",
+        "sess_gen_btn": "生成会话",
+        "sess_tools_btn": "会话工具",
+        "sess_more_btn": "更多",
+        "sess_read_prompt": (
+            "<h2>📥 读取验证码</h2>"
+            "<blockquote>以任意形式发送账号会话：<br>"
+            "• <b>StringSession</b> — 粘贴完整字符串<br>"
+            "• <b>.session</b> 文件<br>"
+            "• 内含 <b>.session</b> 的 <b>.zip</b><br>"
+            "• 内含 StringSession 的 <b>.txt</b></blockquote>"
+            "<p>👇 <i>每条消息一个会话。</i></p>"
+        ),
+        "sess_code_title": (
+            "<h2>✅ 已收到验证码</h2>"
+            "<blockquote>🔑 <b>验证码：</b> <code>{code}</code>{when}</blockquote>"
+            "<p>👇 <i>请立即登录，不要分享给任何人。</i></p>"
+        ),
+        "sess_code_when": "<br>🕒 <b>接收时间：</b> <code>{when}</code>",
+        "sess_copy_code": "复制验证码",
+        "sess_read_again": "再次读取",
+        "sess_no_code": (
+            "<h2>⌛ 暂无验证码</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "🔁 在 Telegram 应用中请求新的登录验证码，然后点按"
+            "<b>再次读取</b>。</blockquote>"
+        ),
+        "sess_read_error": (
+            "<h2>❌ 无法读取会话</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "📄 请重新发送：StringSession、<b>.session</b>、<b>.zip</b> "
+            "或 <b>.txt</b>。</blockquote>"
+        ),
+        "sess_reason_unauthorized": "该会话已失效。",
+        "sess_reason_empty": "服务聊天中还没有该账号的验证码。",
+        "sess_reason_timeout": "Telegram 没有及时响应。",
+        "sess_reason_generic": "无法读取该会话。",
+        "sess_phone_prompt": (
+            "<h2>📤 生成会话</h2>"
+            "<blockquote>📱 发送带国家代码的账号手机号。<br>"
+            "示例：<code>+919876543210</code></blockquote>"
+            "<p>👇 <i>Telegram 会向该账号发送登录验证码。</i></p>"
+        ),
+        "sess_phone_bad": (
+            "<h2>❌ 号码有误</h2>"
+            "<blockquote>💬 请带国家代码发送，例如 "
+            "<code>+919876543210</code>。</blockquote>"
+        ),
+        "sess_code_prompt": (
+            "<h2>🔑 输入验证码</h2>"
+            "<blockquote>📱 <b>号码：</b> <code>{phone}</code><br>"
+            "💬 发送 Telegram 发给你的登录<b>验证码</b>。</blockquote>"
+            "<p>👇 <i>仅数字，例如 <code>12345</code>。</i></p>"
+        ),
+        "sess_code_bad": (
+            "<h2>❌ 验证码错误</h2>"
+            "<blockquote>💬 该验证码不正确，请发送最新的。</blockquote>"
+        ),
+        "sess_pass_prompt": (
+            "<h2>🔐 两步验证密码</h2>"
+            "<blockquote>该账号开启了两步验证。<br>"
+            "💬 发送密码以完成。</blockquote>"
+            "<p>👇 <i>你的消息使用后会被立即删除。</i></p>"
+        ),
+        "sess_pass_bad": (
+            "<h2>❌ 密码错误</h2>"
+            "<blockquote>💬 该密码不正确，请重新发送。</blockquote>"
+        ),
+        "sess_done": (
+            "<h2>✅ 会话已生成</h2>"
+            "<blockquote>📱 <b>号码：</b> <code>{phone}</code><br>"
+            "👤 <b>名称：</b> {name}<br>"
+            "🔗 <b>用户名：</b> {username}</blockquote>"
+            "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
+            "🗂 <b>.session</b> — Telethon 会话文件<br>"
+            "📦 <b>.zip</b> — 两个文件打包</blockquote>"
+            "<p>⚠️ <i>请妥善保管。任何拿到这些文件的人都能使用该账号。</i></p>"
+        ),
+        "sess_string_msg": (
+            "<blockquote>📄 <b>StringSession</b><br><code>{string}</code></blockquote>"
+            "<p>⚠️ <i>任何拿到该字符串的人都能使用该账号。</i></p>"
+        ),
+        "sess_cap_txt": "StringSession（文本文件）",
+        "sess_cap_session": "Telethon .session 文件",
+        "sess_cap_zip": ".session 与 .txt 打包",
+        "sess_gen_again": "再生成一个",
+        "sess_gen_failed": (
+            "<h2>❌ 会话未生成</h2>"
+            "<blockquote>💬 Telegram 拒绝了本次登录，请重新开始。</blockquote>"
+        ),
+        "sess_busy": (
+            "<h2>🛠 服务不可用</h2>"
+            "<blockquote>💬 会话工具暂时不可用，请稍后再试。</blockquote>"
+        ),
+        "sess_expired": (
+            "<h2>⌛ 请求已过期</h2>"
+            "<blockquote>💬 请从菜单重新开始。</blockquote>"
+        ),
+        "sess_file_bad": (
+            "<h2>❌ 文件中没有会话</h2>"
+            "<blockquote>💬 请发送 <b>.session</b> 文件、内含会话的 "
+            "<b>.zip</b>，或含 StringSession 的 <b>.txt</b>。</blockquote>"
+        ),
+        "sess_file_big": (
+            "<h2>❌ 文件太大</h2>"
+            "<blockquote>💬 请发送小于 4 MB 的会话文件。</blockquote>"
+        ),
+        "sess_text_bad": (
+            "<h2>❌ 会话为空</h2>"
+            "<blockquote>💬 请以文本或文件形式发送会话。</blockquote>"
+        ),
+        "sess_cancelled": "已取消",
+    },
+    "id": {
+        "sess_menu_btn": "Baca & Buat Sesi",
+        "sess_title": (
+            "<h2>🔐 Baca &amp; Buat Sesi</h2>"
+            "<blockquote>📥 <b>Baca Kode</b> — kirim sesi dan dapatkan "
+            "<b>Kode</b> terbaru akun itu.<br>"
+            "📤 <b>Buat Sesi</b> — kirim nomor dan dapatkan "
+            "<b>StringSession</b>, <b>.session</b> dan <b>.zip</b>.</blockquote>"
+            "<blockquote>🔒 <i>Sesi hanya dipakai untuk permintaan ini. "
+            "Tidak disimpan dan tidak dibagikan.</i></blockquote>"
+        ),
+        "sess_read_btn": "Baca Kode",
+        "sess_gen_btn": "Buat Sesi",
+        "sess_tools_btn": "Alat Sesi",
+        "sess_more_btn": "Lainnya",
+        "sess_read_prompt": (
+            "<h2>📥 Baca Kode</h2>"
+            "<blockquote>Kirim sesi akun dalam bentuk apa pun:<br>"
+            "• <b>StringSession</b> — tempel seluruh teksnya<br>"
+            "• file <b>.session</b><br>"
+            "• <b>.zip</b> yang berisi <b>.session</b><br>"
+            "• <b>.txt</b> yang berisi StringSession</blockquote>"
+            "<p>👇 <i>Satu sesi per pesan.</i></p>"
+        ),
+        "sess_code_title": (
+            "<h2>✅ Kode Diterima</h2>"
+            "<blockquote>🔑 <b>Kode:</b> <code>{code}</code>{when}</blockquote>"
+            "<p>👇 <i>Pakai sekarang untuk masuk — jangan bagikan.</i></p>"
+        ),
+        "sess_code_when": "<br>🕒 <b>Diterima:</b> <code>{when}</code>",
+        "sess_copy_code": "Salin Kode",
+        "sess_read_again": "Baca Lagi",
+        "sess_no_code": (
+            "<h2>⌛ Belum Ada Kode</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "🔁 Minta Kode masuk baru di aplikasi Telegram, lalu tekan "
+            "<b>Baca Lagi</b>.</blockquote>"
+        ),
+        "sess_read_error": (
+            "<h2>❌ Sesi Tidak Terbaca</h2>"
+            "<blockquote>💬 {reason}<br>"
+            "📄 Kirim lagi: StringSession, <b>.session</b>, <b>.zip</b> "
+            "atau <b>.txt</b>.</blockquote>"
+        ),
+        "sess_reason_unauthorized": "Sesi ini sudah tidak masuk.",
+        "sess_reason_empty": "Belum ada Kode untuk akun ini di chat layanan.",
+        "sess_reason_timeout": "Telegram tidak menjawab tepat waktu.",
+        "sess_reason_generic": "Sesi tidak dapat dibaca.",
+        "sess_phone_prompt": (
+            "<h2>📤 Buat Sesi</h2>"
+            "<blockquote>📱 Kirim nomor akun dengan kode negara.<br>"
+            "Contoh: <code>+919876543210</code></blockquote>"
+            "<p>👇 <i>Telegram akan mengirim Kode ke akun itu.</i></p>"
+        ),
+        "sess_phone_bad": (
+            "<h2>❌ Nomor Salah</h2>"
+            "<blockquote>💬 Kirim dengan kode negara, misalnya "
+            "<code>+919876543210</code>.</blockquote>"
+        ),
+        "sess_code_prompt": (
+            "<h2>🔑 Masukkan Kode</h2>"
+            "<blockquote>📱 <b>Nomor:</b> <code>{phone}</code><br>"
+            "💬 Kirim <b>Kode</b> masuk yang dikirim Telegram.</blockquote>"
+            "<p>👇 <i>Hanya angka, misalnya <code>12345</code>.</i></p>"
+        ),
+        "sess_code_bad": (
+            "<h2>❌ Kode Salah</h2>"
+            "<blockquote>💬 Kode itu tidak benar. Kirim yang terbaru.</blockquote>"
+        ),
+        "sess_pass_prompt": (
+            "<h2>🔐 Sandi Dua Langkah</h2>"
+            "<blockquote>Akun ini memakai verifikasi dua langkah.<br>"
+            "💬 Kirim sandinya untuk menyelesaikan.</blockquote>"
+            "<p>👇 <i>Pesanmu dihapus langsung setelah dipakai.</i></p>"
+        ),
+        "sess_pass_bad": (
+            "<h2>❌ Sandi Salah</h2>"
+            "<blockquote>💬 Sandi itu tidak benar. Kirim lagi.</blockquote>"
+        ),
+        "sess_done": (
+            "<h2>✅ Sesi Dibuat</h2>"
+            "<blockquote>📱 <b>Nomor:</b> <code>{phone}</code><br>"
+            "👤 <b>Nama:</b> {name}<br>"
+            "🔗 <b>Username:</b> {username}</blockquote>"
+            "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
+            "🗂 <b>.session</b> — file sesi Telethon<br>"
+            "📦 <b>.zip</b> — kedua file sekaligus</blockquote>"
+            "<p>⚠️ <i>Simpan file ini sendiri. Siapa pun yang memilikinya "
+            "bisa memakai akun.</i></p>"
+        ),
+        "sess_string_msg": (
+            "<blockquote>📄 <b>StringSession</b><br><code>{string}</code></blockquote>"
+            "<p>⚠️ <i>Siapa pun dengan teks ini bisa memakai akun.</i></p>"
+        ),
+        "sess_cap_txt": "StringSession (file teks)",
+        "sess_cap_session": "File .session Telethon",
+        "sess_cap_zip": ".session + .txt dalam satu zip",
+        "sess_gen_again": "Buat Lagi",
+        "sess_gen_failed": (
+            "<h2>❌ Sesi Tidak Dibuat</h2>"
+            "<blockquote>💬 Telegram menolak login ini. Mulai lagi.</blockquote>"
+        ),
+        "sess_busy": (
+            "<h2>🛠 Layanan Tidak Tersedia</h2>"
+            "<blockquote>💬 Alat sesi sementara tidak tersedia. "
+            "Coba lagi nanti.</blockquote>"
+        ),
+        "sess_expired": (
+            "<h2>⌛ Permintaan Kedaluwarsa</h2>"
+            "<blockquote>💬 Mulai alat ini lagi dari menu.</blockquote>"
+        ),
+        "sess_file_bad": (
+            "<h2>❌ Tidak Ada Sesi Di File</h2>"
+            "<blockquote>💬 Kirim file <b>.session</b>, <b>.zip</b> berisi "
+            "sesi, atau <b>.txt</b> berisi StringSession.</blockquote>"
+        ),
+        "sess_file_big": (
+            "<h2>❌ File Terlalu Besar</h2>"
+            "<blockquote>💬 Kirim file sesi di bawah 4 MB.</blockquote>"
+        ),
+        "sess_text_bad": (
+            "<h2>❌ Sesi Kosong</h2>"
+            "<blockquote>💬 Kirim sesi sebagai teks atau file.</blockquote>"
+        ),
+        "sess_cancelled": "Dibatalkan",
+    },
+}
+
+for _lang, _strings in SESSION_TEXT.items():
+    TEXT.setdefault(_lang, {}).update(_strings)
+
 
 def tr(user: dict | None, key: str) -> str:
     lang = (user or {}).get("language", "en")

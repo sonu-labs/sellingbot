@@ -108,6 +108,7 @@ import sales_log
 import fampay_settings
 import gateway_settings
 import developer_api
+import session_tools
 import clone as clone_system
 import clone_sales
 
@@ -1260,6 +1261,8 @@ async def more_menu(cq: CallbackQuery):
                 user, has_bot=clone_system.owner_slot(settings_col, cq.from_user.id)
                 is not None),
             callback_data="myclone")],
+        [InlineKeyboardButton(
+            text=f"🔐 {tr(user, 'sess_menu_btn')}", callback_data="sess_menu")],
         [InlineKeyboardButton(text=f"⚙️ {tr(user, 'settings')}", callback_data="settings")],
         [InlineKeyboardButton(text=f"⬅️ {tr(user, 'back')}", callback_data="back_main")],
     ])
@@ -8504,6 +8507,11 @@ async def _announce_restart() -> None:
         f"session #{session}, build {commit or 'unknown'}, boot {format_span(seconds_between(PROCESS_STARTED_AT, now))}",
         flush=True,
     )
+
+
+# ===== Read & Generate Session (More → 🔐) =====
+# Session read (Code) + session generate flow for every user.
+session_tools.register_session_handlers(dp, bot=bot, users_col=users_col)
 
 
 # ===== Bot Runner =====
