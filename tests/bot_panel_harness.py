@@ -1308,6 +1308,48 @@ async def main():
         bot_module._s2_buy_last_success.clear()
         release.set()
 
+    # 12. More → 🔐 Read & Generate Session opens both tools.
+    more = await invoke_callback("more_menu")
+    more_rows = [b.callback_data for row in more.message.reply_markup.inline_keyboard
+                 for b in row]
+    assert "sess_menu" in more_rows, more_rows
+    assert any("Read & Generate Session" in b.text
+               for row in more.message.reply_markup.inline_keyboard for b in row)
+    print("SESSION MENU ROW OK")
+
+    session_menu = await invoke_callback("sess_menu")
+    assert "Read" in session_menu.message.text and "Generate" in session_menu.message.text
+    session_callbacks = [b.callback_data
+                         for row in session_menu.message.reply_markup.inline_keyboard
+                         for b in row]
+    assert "sess_read" in session_callbacks and "sess_gen" in session_callbacks
+    print("SESSION MENU OK")
+
+    read_prompt = await invoke_callback("sess_read")
+    assert ".session" in read_prompt.message.text and ".zip" in read_prompt.message.text
+    assert read_prompt.message.reply_markup is not None
+    print("SESSION READ PROMPT OK")
+
+    # The generate screen needs Telegram credentials; without them it refuses
+    # cleanly (no crash, no provider name) instead of starting a login.
+    saved_id, saved_hash = os.environ.get("API_ID"), os.environ.get("API_HASH")
+    os.environ.pop("API_ID", None)
+    os.environ.pop("API_HASH", None)
+    try:
+        busy = await invoke_callback("sess_gen")
+        assert busy.toasts and busy.toasts[0][1] is True, busy.toasts
+        assert "otp" not in (busy.toasts[0][0] or "").lower()
+    finally:
+        if saved_id is not None:
+            os.environ["API_ID"] = saved_id
+        if saved_hash is not None:
+            os.environ["API_HASH"] = saved_hash
+
+    # The "OTP" word never reaches a session screen.
+    for screen in (session_menu.message.text, read_prompt.message.text):
+        assert "otp" not in screen.lower(), screen
+    print("SESSION GENERATE GUARD OK")
+
     print("PANEL OK")
 
 

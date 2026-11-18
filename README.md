@@ -12,6 +12,7 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 - **UPI + USDT (Cwallet) gateway keys live in the admin panel too**: **Admin → 💳 Payment Settings** now has `🔑 UPI API Key`, `🌐 Set UPI API URL`, `🔑 USDT Cwallet Key` and `🌐 Set Cwallet API URL`. Values are stored in MongoDB (`settings._id="gateway_api"`), masked to the last 4 characters with a `panel` / `env` / `default` badge, the raw message is deleted from the chat, `clear` removes the panel value, and `auto_pay` resolves the key at call time so a rotation applies to the very next deposit with no redeploy — `UPI_API_KEY` / `UPI_API_URL` / `CWALLET_API_KEY` / `CWALLET_API_URL` stay the optional env fallback
 - **FamPay API key lives in the admin panel**: no key is hard-coded in the repo any more — **Admin → 💳 Payment Settings → 🔑 FamPay API Key** stores it in MongoDB (masked to the last 4 characters, applied instantly, `FAMPAY_API_KEY` only as an optional env fallback) and the 🗑 button clears it; FamPay cannot be set as the active gateway without a key, a rejected key is logged for the admin, and the buyer only ever sees a normal "temporarily unavailable / try again" message
 - **App rows keep the brand logos**: All-Apps and Server 4 show the owner-supplied Premium logo of every listed app (real Gmail / Instagram / Netflix artwork); only an app without a brand ID falls back to the pack-verified 📲, so the old random-glyph fallback can never appear. The sales-log application row always uses the pack-verified 📲
+- **Read & Generate Session (More → 🔐)**: a self-service session desk — send a `StringSession` string, a `.session` file, a `.zip` (or a `.txt` with the string) and the bot connects to that account and returns its newest login **Code** with a **Copy Code** / **Read Again** button; or send your phone number and the bot runs the whole login (code → two-step password) and returns the same account as a **StringSession**, a Telethon **`.session`** file and a **`.zip`** of both. Nothing is stored: the read source lives in memory for the 15-minute "Read Again" window, login codes and two-step passwords are deleted from the chat right after use, temporary files are removed in a `finally` block, and the word is always **Code** (never "OTP")
 - **Native Telegram Rich Messages** (Bot API 10.3) for text, edits and media blocks, with automatic classic fallback
 - **Bot main Premium emoji** (`5071058265660457858`) in the dashboard, headers and log footer, with owner-set Premium brand logos for the first-page apps (Facebook, Amazon, Discord, Netflix, Snapchat, Microsoft, Apple, Uber, PayPal, Spotify, Steam, Reddit, Tinder), and a pack-verified phone icon only as the fallback for an app without a brand ID and dedicated **Next / Previous** arrow emoji IDs for pagination
 - **Server 2 logs are unmissable**: a purchase + received code always posts the shared sales card to the sales channel and the full card to the admin log (the code that used to die on an undefined price is gone; a re-requested code goes to the admin log without duplicating the public post, and a delivery failure is reported to the admins instead of being swallowed)
@@ -65,6 +66,54 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 - `CLONE_SLOTS` / `CLONE_BOT_TOKEN1..3` — optional clone slots (see **Clone bots** below); the admin panel wins over these
 
 Keep production credentials out of source control. Existing integrations read credentials from environment variables; SMM provider keys are stored in the bot database after being entered through `/smmadmin`. Never commit a populated `.env` file.
+
+## Read & Generate Session (`More → 🔐 Read & Generate Session`)
+
+`session_tools.py` adds a session desk to the main bot. Every screen is
+translated into all five interface languages (`SESSION_TEXT` in `i18n.py`) and
+every label is **Code** — the word "OTP" never appears.
+
+### 📥 Read Code
+
+The user sends his account session in any of these shapes:
+
+| Input | How it is handled |
+| --- | --- |
+| `StringSession` string | pasted text, used as-is |
+| `.session` file | uploaded Telegram/Telethon SQLite session, used as-is |
+| `.zip` | unpacked safely (path traversal entries are dropped), the first `.session` inside wins, otherwise a `.txt` with a StringSession |
+| `.txt` | the first StringSession-shaped line inside |
+
+The bot then connects with `API_ID` / `API_HASH`, checks
+`is_user_authorized()`, reads the newest message of Telegram's own service chat
+(`777000`) and answers with the login **Code**, its timestamp, **📋 Copy Code**
+and **🔄 Read Again**. A session that is logged out, a chat with no code yet and a
+timeout each get their own neutral message; uploads over 4 MB are refused.
+
+### 📤 Generate Session
+
+`phone number → login Code → two-step password (only when the account has one)`
+runs on a fresh in-memory client. Success returns the same account in all three
+shapes in the chat — the StringSession itself as a copyable `<code>` block,
+`session.txt`, the Telethon `.session` file and a `.zip` with both files — plus
+the account name/username so the user can confirm it is the right one.
+
+### Privacy & cleanup
+
+* Sessions, codes and passwords are never logged, never written to MongoDB and
+  never posted to the admin log.
+* The login Code and the two-step password messages are deleted from the chat as
+  soon as they are used.
+* A read source is kept in memory only for the **Read Again** window
+  (`READ_CACHE_TTL`, 15 minutes) and dropped when the user leaves the screen.
+* Generated files and uploads live in a temporary directory that is removed in a
+  `finally` block, whatever happens on Telegram's side.
+
+`API_ID` / `API_HASH` must be set for the tools to work; without them the screen
+answers "service unavailable" instead of starting a login and never shows an
+internal error. Tests: `tests/test_session_tools.py` (helpers, translations,
+handler wiring, a real `SQLiteSession` round-trip) and the panel harness
+(`SESSION MENU OK`).
 
 ## Clone bots
 

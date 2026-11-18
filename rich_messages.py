@@ -63,6 +63,19 @@ PREV_ARROW_EMOJI_ID = "5877629862306385808"
 # ❌ / ✖️ / 🚫 close-cancel marker resolves to this ID.
 CANCEL_EMOJI_ID = "5240241223632954241"
 
+# Owner-supplied number icons: every 1️⃣ … 9️⃣ in a screen uses these Premium
+# IDs instead of the pack default (8 and 0 keep the bundled pack icon).
+NUMBER_EMOJI_IDS = {
+    "1": "5269461544005038617",
+    "2": "5271621878195187373",
+    "3": "5271621775115972957",
+    "4": "5271781535014481702",
+    "5": "5271996936214311716",
+    "6": "5271488369136792126",
+    "7": "5269308471370610947",
+    "9": "5271632813181925412",
+}
+
 # One global money rate for the whole bot: $1 = ₹100.
 # Every USD/USDT -> INR conversion (prices, balances, display currency)
 # must use 100, never an older 90/95 rate.
@@ -250,6 +263,13 @@ def _load_emoji_ids() -> dict[str, str]:
     # Apply explicit owner custom emoji IDs with highest priority.
     for emoji, custom_id in _OWNER_CUSTOM_EMOJI_IDS.items():
         _register_emoji(result, emoji, custom_id, overwrite=True)
+
+    # Owner-supplied number icons. Both spellings of the keycap sequence are
+    # registered ("1️⃣" with and without the variation selector) so a literal
+    # written either way always finds the same Premium icon.
+    for digit, custom_id in NUMBER_EMOJI_IDS.items():
+        for variant in (f"{digit}\ufe0f\u20e3", f"{digit}\u20e3"):
+            _register_emoji(result, variant, custom_id, overwrite=True)
 
     # Ensure plain symbols are never replaced.
     for sym in _PLAIN_UNICODE_SYMBOLS:
