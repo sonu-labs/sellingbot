@@ -69,6 +69,8 @@ CALLBACK_READ = "sess_read"
 CALLBACK_AGAIN = "sess_again"
 CALLBACK_GENERATE = "sess_gen"
 CALLBACK_CANCEL = "sess_cancel"
+CALLBACK_DEVICES = "sess_devices"
+CALLBACK_KICK = "sess_kick"
 
 
 class SessionStates(StatesGroup):
@@ -289,6 +291,95 @@ def write_sqlite_session(client, path) -> Path:
     return destination
 
 
+async def _open_client(source, api_id, api_hash):
+    """Connect a client for the given session source (string or ``Path``)."""
+    TelegramClient, StringSession, _SQLite = _telethon()
+    if isinstance(source, Path):
+        path = str(source)
+        return TelegramClient(path[: -len(".session")]
+                              if path.endswith(".session") else path,
+                              api_id, api_hash)
+    return TelegramClient(StringSession(str(source)), api_id, api_hash)
+
+
+async def list_devices(source, *, api_id, api_hash) -> dict:
+    """Every device logged in to the account: name, app, country, last active.
+
+    Returns ``{"account": {...}, "devices": [...], "error": ""}`` — never raises.
+    """
+    from telethon.tl.functions.account import GetAuthorizationsRequest
+
+    client = None
+    try:
+        client = await _open_client(source, api_id, api_hash)
+        await asyncio.wait_for(client.connect(), timeout=NET_TIMEOUT)
+        if not await client.is_user_authorized():
+            return {"account": {}, "devices": [], "error": "unauthorized"}
+        me = await client.get_me()
+        result = await asyncio.wait_for(client(GetAuthorizationsRequest()),
+                                        timeout=NET_TIMEOUT)
+        devices = []
+        for auth in getattr(result, "authorizations", []) or []:
+            devices.append({
+                "hash": int(getattr(auth, "hash", 0) or 0),
+                "name": str(getattr(auth, "device_model", "") or ""),
+                "platform": str(getattr(auth, "platform", "") or ""),
+                "system": str(getattr(auth, "system_version", "") or ""),
+                "app": str(getattr(auth, "app_name", "") or ""),
+                "country": str(getattr(auth, "country", "") or ""),
+                "ip": str(getattr(auth, "ip", "") or ""),
+                "created": getattr(auth, "date_created", None),
+                "active": getattr(auth, "date_active", None),
+                "current": bool(getattr(auth, "current", False)),
+            })
+        devices.sort(key=lambda d: (not d["current"], d["name"].lower()))
+        account = {
+            "id": getattr(me, "id", None),
+            "name": " ".join(part for part in (
+                getattr(me, "first_name", "") or "",
+                getattr(me, "last_name", "") or "") if part) or "—",
+            "username": getattr(me, "username", None) or "",
+            "phone": str(getattr(me, "phone", "") or ""),
+        }
+        return {"account": account, "devices": devices, "error": ""}
+    except asyncio.TimeoutError:
+        return {"account": {}, "devices": [], "error": "timeout"}
+    except Exception as exc:
+        logger.warning("device list failed: %s", type(exc).__name__)
+        return {"account": {}, "devices": [], "error": type(exc).__name__}
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+
+
+async def terminate_device(source, auth_hash, *, api_id, api_hash) -> bool:
+    """Log one device out of the account (``True`` on success)."""
+    from telethon.tl.functions.account import ResetAuthorizationRequest
+
+    client = None
+    try:
+        client = await _open_client(source, api_id, api_hash)
+        await asyncio.wait_for(client.connect(), timeout=NET_TIMEOUT)
+        if not await client.is_user_authorized():
+            return False
+        await asyncio.wait_for(
+            client(ResetAuthorizationRequest(hash=int(auth_hash))),
+            timeout=NET_TIMEOUT)
+        return True
+    except Exception as exc:
+        logger.warning("device removal failed: %s", type(exc).__name__)
+        return False
+    finally:
+        if client is not None:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
+
+
 # ==========================================================================
 #  texts (all five interface languages, single Premium emoji per place)
 # ==========================================================================
@@ -349,6 +440,8 @@ def code_markup(user, code: str) -> InlineKeyboardMarkup:
             premium_button(text="🔄 " + _t(user, "sess_read_again"),
                            callback_data=CALLBACK_AGAIN),
         ])
+    rows.append([premium_button(text="📱 " + _t(user, "sess_dev_btn"),
+                                callback_data=CALLBACK_DEVICES)])
     rows.append([premium_button(text="⬅️ " + _t(user, "sess_tools_btn"),
                                callback_data=CALLBACK_MENU)])
     return InlineKeyboardMarkup(inline_keyboard=rows)
@@ -375,13 +468,16 @@ def password_prompt_text(user=None) -> str:
 
 
 def done_text(user, phone: str, me) -> str:
+    """The account card: which number, name, username and ID were logged in."""
     name = " ".join(part for part in (
         getattr(me, "first_name", "") or "",
         getattr(me, "last_name", "") or "",
     ) if part) or "—"
     username = getattr(me, "username", None)
-    return _t(user, "sess_done", phone=mask_phone(phone), name=name,
-              username=f"@{username}" if username else "—")
+    number = str(getattr(me, "phone", "") or phone or "")
+    return _t(user, "sess_done", phone=_show_phone(number), name=name,
+              username=f"@{username}" if username else "—",
+              userid=getattr(me, "id", "—"))
 
 
 def string_text(user, value: str) -> str:
@@ -390,11 +486,106 @@ def string_text(user, value: str) -> str:
 
 def done_markup(user) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[
+        [premium_button(text="📱 " + _t(user, "sess_dev_btn"),
+                        callback_data=CALLBACK_DEVICES)],
         [premium_button(text="📤 " + _t(user, "sess_gen_again"),
                         callback_data=CALLBACK_GENERATE)],
         [premium_button(text="⬅️ " + _t(user, "sess_tools_btn"),
                         callback_data=CALLBACK_MENU)],
     ])
+
+
+def _show_phone(value) -> str:
+    """The account's own number, exactly as Telegram reports it (private chat)."""
+    raw = str(value or "").strip()
+    if not raw:
+        return "—"
+    return raw if raw.startswith("+") else f"+{raw}"
+
+
+def _fmt_moment(value) -> str:
+    """A device timestamp: full date for creation, relative for last activity."""
+    if value is None:
+        return "—"
+    try:
+        stamp = value.timestamp() if hasattr(value, "timestamp") else float(value)
+    except (TypeError, ValueError, OSError):
+        return "—"
+    from datetime import datetime, timezone
+
+    moment = datetime.fromtimestamp(stamp, tz=timezone.utc)
+    delta = max(0, int(time.time() - stamp))
+    if delta < 90:
+        return moment.strftime("%d %b %Y · %H:%M")
+    for size, name in ((86400, "d"), (3600, "h"), (60, "m")):
+        if delta >= size:
+            return f"{moment.strftime('%d %b %Y')} · {delta // size}{name} ago"
+    return moment.strftime("%d %b %Y · %H:%M")
+
+
+def device_name(device: dict) -> str:
+    """Human label of one logged-in device, e.g. ``iPhone 14 · iOS``."""
+    name = str(device.get("name") or "").strip()
+    platform = str(device.get("system") or device.get("platform") or "").strip()
+    if not name:
+        name = str(device.get("app") or "").strip()
+    if not name:
+        return ""
+    if platform and platform.lower() not in name.lower():
+        return f"{name} · {platform}"
+    return name
+
+
+def devices_text(user, devices, account=None, *, limit: int = 8) -> str:
+    """The Manage Devices screen: every device that is logged in."""
+    account = account or {}
+    number = _show_phone(account.get("phone"))
+    name = account.get("name") or "—"
+    username = account.get("username")
+    head = _t(user, "sess_dev_title", phone=number, name=name,
+              username=f"@{username}" if username else "—",
+              count=len(devices or []))
+    if not devices:
+        return _t(user, "sess_dev_none")
+    blocks = []
+    for index, device in enumerate(list(devices)[:limit], start=1):
+        label = device_name(device) or _t(user, "sess_dev_unknown")
+        row = [f"{index}. <b>{label}</b>"]
+        details = [value for value in (
+            str(device.get("app") or "").strip(),
+            str(device.get("country") or "").strip(),
+        ) if value]
+        if details:
+            row.append(f"🌍 {' · '.join(details)}")
+        when = _fmt_moment(device.get("active") or device.get("created"))
+        line = f"🕒 {when}"
+        if device.get("current"):
+            line += f" · {_t(user, 'sess_dev_current')}"
+        row.append(line)
+        blocks.append("<br>".join(row))
+    body = "<br><br>".join(blocks)
+    extra = ""
+    if len(devices) > limit:
+        extra = f"<p>➕ {len(devices) - limit} more</p>"
+    return f"{head}<blockquote>{body}</blockquote>{extra}"
+
+
+def devices_markup(user, devices) -> InlineKeyboardMarkup:
+    """A Remove button for every device that is not this one."""
+    rows = []
+    removable = [d for d in (devices or []) if not d.get("current") and d.get("hash")]
+    for index, device in enumerate(removable[:6], start=1):
+        label = device_name(device) or _t(user, "sess_dev_unknown")
+        # Telegram caps button text; a long device name is shortened.
+        label = label if len(label) <= 24 else label[:23] + "…"
+        rows.append([premium_button(
+            text=f"🚪 {_t(user, 'sess_dev_kick_btn')} {index} · {label}",
+            callback_data=f"{CALLBACK_KICK}:{device['hash']}")])
+    rows.append([premium_button(text="🔄 " + _t(user, "sess_dev_refresh"),
+                                callback_data=CALLBACK_DEVICES)])
+    rows.append([premium_button(text="⬅️ " + _t(user, "sess_tools_btn"),
+                                callback_data=CALLBACK_MENU)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 # ==========================================================================
@@ -461,6 +652,74 @@ def register_session_handlers(dp, *, bot, users_col=None) -> None:
         _forget_read(message.from_user.id)
         user = _user(message.from_user.id)
         await _send(message, menu_text(user), menu_markup(user))
+
+    # -------------------------------------------------------------- devices
+    async def _device_source(uid):
+        """Materialise the cached session of this user for a device listing."""
+        cached = reads.get(int(uid))
+        if not cached or time.time() - cached.get("at", 0) > READ_CACHE_TTL:
+            return None, None
+        workdir = tempfile.mkdtemp(prefix="sess-dev-")
+        if cached.get("kind") == "string":
+            return str(cached.get("value") or ""), workdir
+        path = Path(workdir) / "account.session"
+        path.write_bytes(cached.get("value") or b"")
+        return path, workdir
+
+    async def _show_devices(target, uid, user, *, edit: bool = True):
+        source, workdir = await _device_source(uid)
+        if source is None:
+            text = _t(user, "sess_expired")
+            markup = menu_markup(user)
+            if edit:
+                return await _show(target, text, markup)
+            return await _send(target, text, markup)
+        api_id, api_hash = api_credentials()
+        try:
+            if not api_id:
+                payload = {"account": {}, "devices": [], "error": "config"}
+            else:
+                payload = await list_devices(source, api_id=api_id, api_hash=api_hash)
+        finally:
+            if workdir:
+                _cleanup_dir(workdir)
+        if payload.get("error"):
+            text = read_error_text(user, describe_error(payload.get("error")))
+            markup = menu_markup(user)
+        else:
+            text = devices_text(user, payload.get("devices"), payload.get("account"))
+            markup = devices_markup(user, payload.get("devices"))
+        if edit:
+            return await _show(target, text, markup)
+        return await _send(target, text, markup)
+
+    @dp.callback_query(F.data == CALLBACK_DEVICES)
+    async def cb_devices(cq: CallbackQuery, state: FSMContext):
+        user = _user(cq.from_user.id)
+        await _show_devices(cq.message, cq.from_user.id, user)
+        await cq.answer()
+
+    @dp.callback_query(F.data.startswith(CALLBACK_KICK + ":"))
+    async def cb_kick(cq: CallbackQuery, state: FSMContext):
+        user = _user(cq.from_user.id)
+        raw = cq.data.split(":", 1)[1] if ":" in cq.data else ""
+        try:
+            auth_hash = int(raw)
+        except (TypeError, ValueError):
+            return await cq.answer(_t(user, "sess_dev_kick_fail"), show_alert=True)
+        source, workdir = await _device_source(cq.from_user.id)
+        if source is None:
+            return await cq.answer(_t(user, "sess_expired"), show_alert=True)
+        api_id, api_hash = api_credentials()
+        try:
+            ok = bool(api_id) and await terminate_device(
+                source, auth_hash, api_id=api_id, api_hash=api_hash)
+        finally:
+            if workdir:
+                _cleanup_dir(workdir)
+        await cq.answer(_t(user, "sess_dev_kicked" if ok else "sess_dev_kick_fail"),
+                        show_alert=not ok)
+        await _show_devices(cq.message, cq.from_user.id, user)
 
     # ------------------------------------------------------------------ read
     async def _read_and_reply(message: Message, source, user) -> None:
@@ -620,6 +879,8 @@ def register_session_handlers(dp, *, bot, users_col=None) -> None:
         try:
             me = await client.get_me()
             string = session_string(client)
+            # Memory only, so "Manage Devices" works right after this screen.
+            reads[uid] = {"kind": "string", "value": string, "at": time.time()}
             txt_path = Path(workdir) / "session.txt"
             txt_path.write_text(string + "\n", encoding="utf-8")
             digits = re.sub(r"\D", "", phone) or "account"
@@ -730,6 +991,8 @@ def _cleanup_dir(path) -> None:
 
 __all__ = [
     "CALLBACK_AGAIN",
+    "CALLBACK_DEVICES",
+    "CALLBACK_KICK",
     "CALLBACK_CANCEL",
     "CALLBACK_GENERATE",
     "CALLBACK_MENU",
@@ -744,10 +1007,14 @@ __all__ = [
     "code_prompt_text",
     "code_text",
     "describe_error",
+    "device_name",
+    "devices_markup",
+    "devices_text",
     "done_markup",
     "done_text",
     "find_code",
     "find_session_file",
+    "list_devices",
     "looks_like_string_session",
     "mask_phone",
     "mask_session",
@@ -762,5 +1029,6 @@ __all__ = [
     "service_chat_id",
     "session_string",
     "string_text",
+    "terminate_device",
     "write_sqlite_session",
 ]

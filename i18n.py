@@ -420,7 +420,8 @@ SESSION_TEXT = {
             "<h2>✅ Session Generated</h2>"
             "<blockquote>📱 <b>Number:</b> <code>{phone}</code><br>"
             "👤 <b>Name:</b> {name}<br>"
-            "🔗 <b>Username:</b> {username}</blockquote>"
+            "🔗 <b>Username:</b> {username}<br>"
+            "🆔 <b>User ID:</b> <code>{userid}</code></blockquote>"
             "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
             "🗂 <b>.session</b> — Telethon session file<br>"
             "📦 <b>.zip</b> — both files together</blockquote>"
@@ -546,7 +547,8 @@ SESSION_TEXT = {
             "<h2>✅ Сессия создана</h2>"
             "<blockquote>📱 <b>Номер:</b> <code>{phone}</code><br>"
             "👤 <b>Имя:</b> {name}<br>"
-            "🔗 <b>Юзернейм:</b> {username}</blockquote>"
+            "🔗 <b>Юзернейм:</b> {username}<br>"
+            "🆔 <b>ID:</b> <code>{userid}</code></blockquote>"
             "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
             "🗂 <b>.session</b> — файл сессии Telethon<br>"
             "📦 <b>.zip</b> — оба файла вместе</blockquote>"
@@ -672,7 +674,8 @@ SESSION_TEXT = {
             "<h2>✅ تم إنشاء الجلسة</h2>"
             "<blockquote>📱 <b>الرقم:</b> <code>{phone}</code><br>"
             "👤 <b>الاسم:</b> {name}<br>"
-            "🔗 <b>اسم المستخدم:</b> {username}</blockquote>"
+            "🔗 <b>اسم المستخدم:</b> {username}<br>"
+            "🆔 <b>معرف المستخدم:</b> <code>{userid}</code></blockquote>"
             "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
             "🗂 <b>.session</b> — ملف جلسة Telethon<br>"
             "📦 <b>.zip</b> — الملفان معاً</blockquote>"
@@ -796,7 +799,8 @@ SESSION_TEXT = {
             "<h2>✅ 会话已生成</h2>"
             "<blockquote>📱 <b>号码：</b> <code>{phone}</code><br>"
             "👤 <b>名称：</b> {name}<br>"
-            "🔗 <b>用户名：</b> {username}</blockquote>"
+            "🔗 <b>用户名：</b> {username}<br>"
+            "🆔 <b>用户 ID：</b> <code>{userid}</code></blockquote>"
             "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
             "🗂 <b>.session</b> — Telethon 会话文件<br>"
             "📦 <b>.zip</b> — 两个文件打包</blockquote>"
@@ -920,7 +924,8 @@ SESSION_TEXT = {
             "<h2>✅ Sesi Dibuat</h2>"
             "<blockquote>📱 <b>Nomor:</b> <code>{phone}</code><br>"
             "👤 <b>Nama:</b> {name}<br>"
-            "🔗 <b>Username:</b> {username}</blockquote>"
+            "🔗 <b>Username:</b> {username}<br>"
+            "🆔 <b>ID Pengguna:</b> <code>{userid}</code></blockquote>"
             "<blockquote>📄 <b>session.txt</b> — StringSession<br>"
             "🗂 <b>.session</b> — file sesi Telethon<br>"
             "📦 <b>.zip</b> — kedua file sekaligus</blockquote>"
@@ -964,6 +969,153 @@ SESSION_TEXT = {
         "sess_cancelled": "Dibatalkan",
     },
 }
+
+
+# =============== Manage Devices (inside Read & Generate Session) ==========
+# The user must see *which* device is logged in to the account — name, app,
+# platform, country and when it was last active — and be able to remove one.
+# One Premium emoji per place; the account is always identified by number, name
+# and username.
+SESSION_DEVICE_TEXT = {
+    "en": {
+        "sess_dev_btn": "Manage Devices",
+        "sess_dev_title": (
+            "<h2>📱 Manage Devices</h2>"
+            "<blockquote>📱 <b>Number:</b> <code>{phone}</code><br>"
+            "👤 <b>Name:</b> {name}<br>"
+            "🔗 <b>Username:</b> {username}</blockquote>"
+            "<p>👇 <i>{count} device(s) are logged in to this account.</i></p>"
+        ),
+        "sess_dev_current": "This device",
+        "sess_dev_active_now": "active now",
+        "sess_dev_none": (
+            "<h2>📱 No Device</h2>"
+            "<blockquote>💬 No active device was found for this account.</blockquote>"
+        ),
+        "sess_dev_kick_btn": "Remove",
+        "sess_dev_kicked": (
+            "<h2>✅ Device Removed</h2>"
+            "<blockquote>💬 The device was logged out of the account.</blockquote>"
+        ),
+        "sess_dev_kick_fail": (
+            "<h2>❌ Device Not Removed</h2>"
+            "<blockquote>💬 That device could not be removed. Try again.</blockquote>"
+        ),
+        "sess_dev_unknown": "Unknown device",
+        "sess_dev_refresh": "Refresh",
+    },
+    "ru": {
+        "sess_dev_btn": "Устройства",
+        "sess_dev_title": (
+            "<h2>📱 Устройства</h2>"
+            "<blockquote>📱 <b>Номер:</b> <code>{phone}</code><br>"
+            "👤 <b>Имя:</b> {name}<br>"
+            "🔗 <b>Юзернейм:</b> {username}</blockquote>"
+            "<p>👇 <i>В этом аккаунте устройств: {count}.</i></p>"
+        ),
+        "sess_dev_current": "Это устройство",
+        "sess_dev_active_now": "активно сейчас",
+        "sess_dev_none": (
+            "<h2>📱 Устройств нет</h2>"
+            "<blockquote>💬 Для этого аккаунта активных устройств не найдено.</blockquote>"
+        ),
+        "sess_dev_kick_btn": "Удалить",
+        "sess_dev_kicked": (
+            "<h2>✅ Устройство удалено</h2>"
+            "<blockquote>💬 Устройство вышло из аккаунта.</blockquote>"
+        ),
+        "sess_dev_kick_fail": (
+            "<h2>❌ Устройство не удалено</h2>"
+            "<blockquote>💬 Не удалось удалить устройство. Попробуйте снова.</blockquote>"
+        ),
+        "sess_dev_unknown": "Неизвестное устройство",
+        "sess_dev_refresh": "Обновить",
+    },
+    "ar": {
+        "sess_dev_btn": "إدارة الأجهزة",
+        "sess_dev_title": (
+            "<h2>📱 إدارة الأجهزة</h2>"
+            "<blockquote>📱 <b>الرقم:</b> <code>{phone}</code><br>"
+            "👤 <b>الاسم:</b> {name}<br>"
+            "🔗 <b>اسم المستخدم:</b> {username}</blockquote>"
+            "<p>👇 <i>عدد الأجهزة المسجلة في هذا الحساب: {count}.</i></p>"
+        ),
+        "sess_dev_current": "هذا الجهاز",
+        "sess_dev_active_now": "نشط الآن",
+        "sess_dev_none": (
+            "<h2>📱 لا يوجد جهاز</h2>"
+            "<blockquote>💬 لم يتم العثور على جهاز نشط لهذا الحساب.</blockquote>"
+        ),
+        "sess_dev_kick_btn": "إزالة",
+        "sess_dev_kicked": (
+            "<h2>✅ تمت إزالة الجهاز</h2>"
+            "<blockquote>💬 تم تسجيل خروج الجهاز من الحساب.</blockquote>"
+        ),
+        "sess_dev_kick_fail": (
+            "<h2>❌ لم تتم الإزالة</h2>"
+            "<blockquote>💬 تعذرت إزالة الجهاز. حاول مرة أخرى.</blockquote>"
+        ),
+        "sess_dev_unknown": "جهاز غير معروف",
+        "sess_dev_refresh": "تحديث",
+    },
+    "zh": {
+        "sess_dev_btn": "管理设备",
+        "sess_dev_title": (
+            "<h2>📱 管理设备</h2>"
+            "<blockquote>📱 <b>号码：</b> <code>{phone}</code><br>"
+            "👤 <b>名称：</b> {name}<br>"
+            "🔗 <b>用户名：</b> {username}</blockquote>"
+            "<p>👇 <i>该账号共有 {count} 台设备登录。</i></p>"
+        ),
+        "sess_dev_current": "本设备",
+        "sess_dev_active_now": "当前活跃",
+        "sess_dev_none": (
+            "<h2>📱 没有设备</h2>"
+            "<blockquote>💬 未找到该账号的活跃设备。</blockquote>"
+        ),
+        "sess_dev_kick_btn": "移除",
+        "sess_dev_kicked": (
+            "<h2>✅ 设备已移除</h2>"
+            "<blockquote>💬 该设备已退出账号。</blockquote>"
+        ),
+        "sess_dev_kick_fail": (
+            "<h2>❌ 未移除设备</h2>"
+            "<blockquote>💬 无法移除该设备，请重试。</blockquote>"
+        ),
+        "sess_dev_unknown": "未知设备",
+        "sess_dev_refresh": "刷新",
+    },
+    "id": {
+        "sess_dev_btn": "Kelola Perangkat",
+        "sess_dev_title": (
+            "<h2>📱 Kelola Perangkat</h2>"
+            "<blockquote>📱 <b>Nomor:</b> <code>{phone}</code><br>"
+            "👤 <b>Nama:</b> {name}<br>"
+            "🔗 <b>Username:</b> {username}</blockquote>"
+            "<p>👇 <i>Ada {count} perangkat yang masuk ke akun ini.</i></p>"
+        ),
+        "sess_dev_current": "Perangkat ini",
+        "sess_dev_active_now": "aktif sekarang",
+        "sess_dev_none": (
+            "<h2>📱 Tidak Ada Perangkat</h2>"
+            "<blockquote>💬 Tidak ada perangkat aktif untuk akun ini.</blockquote>"
+        ),
+        "sess_dev_kick_btn": "Hapus",
+        "sess_dev_kicked": (
+            "<h2>✅ Perangkat Dihapus</h2>"
+            "<blockquote>💬 Perangkat sudah keluar dari akun.</blockquote>"
+        ),
+        "sess_dev_kick_fail": (
+            "<h2>❌ Perangkat Tidak Dihapus</h2>"
+            "<blockquote>💬 Perangkat itu tidak bisa dihapus. Coba lagi.</blockquote>"
+        ),
+        "sess_dev_unknown": "Perangkat tidak dikenal",
+        "sess_dev_refresh": "Segarkan",
+    },
+}
+
+for _lang, _strings in SESSION_DEVICE_TEXT.items():
+    SESSION_TEXT.setdefault(_lang, {}).update(_strings)
 
 for _lang, _strings in SESSION_TEXT.items():
     TEXT.setdefault(_lang, {}).update(_strings)
