@@ -1195,7 +1195,8 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         kb.adjust(1)
         caption = (
             "<h2>🅱️ Binance Pay Instant Deposit</h2>"
-            f"<blockquote>🆔 <b>Binance Pay ID:</b> <code>{escape(str(BINANCE_PAY_ID))}</code><br>"
+            f"<blockquote>👤 <b>Payee Name:</b> Itachi_Era<br>"
+            f"🆔 <b>Binance Pay ID:</b> <code>{escape(str(BINANCE_PAY_ID))}</code><br>"
             f"💱 <b>Rate:</b> <code>1 USDT = ₹{USDT_TO_INR}</code></blockquote>"
             "<blockquote>⚡ <b>How to Pay</b><br>"
             "1. Open Binance App → Binance Pay → Send to the Pay ID above.<br>"

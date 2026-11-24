@@ -1014,7 +1014,11 @@ def build_main_menu(user_id: int, full_name: str) -> tuple[str, InlineKeyboardMa
         callback_data="api_docs",
         icon_custom_emoji_id=API_DOCS_EMOJI_ID,
     )
-    more_btn = premium_button(text=f"➕ {tr(user, 'more')}", callback_data="more_menu")
+    more_btn = premium_button(
+        text=f"➕ {tr(user, 'more')}",
+        callback_data="more_menu",
+        icon_custom_emoji_id="5330418941095325697",
+    )
     # API Docs shares its row with another button in every combination — it is
     # never a full-width button (store on → Store | API Docs, store off →
     # API Docs | More).
@@ -1825,7 +1829,6 @@ async def callback_buy_main(cq: CallbackQuery):
     s1 = settings.get("s1", "active")
     s2 = settings.get("s2", "active")
     s3 = settings.get("s3", "maintenance")
-    s4 = settings.get("s4", "active")
 
     text = (
         f"<h2>{tg_icon()} Buy Telegram Accounts</h2>"
@@ -1857,12 +1860,6 @@ async def callback_buy_main(cq: CallbackQuery):
         kb.row(premium_button(text="✈️ Server 3 — (Cheap Phising)", callback_data="s3tg_open", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
     else:
         kb.row(InlineKeyboardButton(text="🛠️ Server 3 [Maintenance]", callback_data="server_maintenance"))
-
-    # S4 Route — New Numbers (Telegram-only TemporaSMS)
-    if s4 == "active":
-        kb.row(premium_button(text="✈️ Server 4 — (New Fresh Numbers)", callback_data="s4_open", icon_custom_emoji_id=TELEGRAM_EMOJI_ID))
-    else:
-        kb.row(InlineKeyboardButton(text="🛠️ Server 4 [Maintenance]", callback_data="server_maintenance"))
 
     kb.row(InlineKeyboardButton(text="⬅️ Back to Menu", callback_data="back_main"))
 
