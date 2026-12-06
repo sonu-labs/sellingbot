@@ -178,6 +178,7 @@ def countries_markup(rows: list[dict], page: int, user: dict | None = None,
             callback_data=f"{pick}:{row['code']}",
         ))
     kb_rows: list[list[InlineKeyboardButton]] = _grid(buttons)
+    kb_rows.append([premium_button(text="🔎 Search country", callback_data=f"cl_search:{int(server)}")])
     pages = max(1, (len(rows) + COUNTRY_PAGE - 1) // COUNTRY_PAGE)
     if pages > 1:
         nav: list[InlineKeyboardButton] = []

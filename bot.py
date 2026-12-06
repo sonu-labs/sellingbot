@@ -8579,8 +8579,21 @@ async def main():
         started_clones = await clone_system.restore_all(
             db=db, settings_col=settings_col, admin_ids=ADMIN_IDS
         )
-        if started_clones:
-            print(f"[clone] started clone slots: {started_clones}", flush=True)
+        running_clones = len(clone_system.REGISTRY)
+        print(f"[clone] started {len(started_clones)} clone(s); {running_clones} running", flush=True)
+        if ADMIN_IDS:
+            try:
+                await bot.send_message(
+                    ADMIN_IDS[0],
+                    "<h2>🤖 Clone startup report</h2>"
+                    "<blockquote>"
+                    f"✅ <b>Started this boot:</b> {len(started_clones)}<br>"
+                    f"🟢 <b>Currently running:</b> {running_clones}"
+                    "</blockquote>",
+                    parse_mode="HTML",
+                )
+            except Exception as report_exc:
+                print(f"[clone] startup report failed: {report_exc!r}", flush=True)
     except Exception as exc:
         print(f"[clone] restore failed: {exc!r}", flush=True)
 

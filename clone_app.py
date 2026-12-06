@@ -84,6 +84,7 @@ class CloneStates(StatesGroup):
     transfer = State()
     redeem = State()
     gift_amount = State()
+    country_search = State()
 
 
 # Fields the owner can edit from the panel: field → (label, hint)
@@ -736,6 +737,36 @@ class CloneApp:
             await cq.answer()
             await self.render_server1(cq.message, cq.from_user, 0)
 
+        @dp.callback_query(F.data.startswith("cl_search:"))
+        async def cb_country_search(cq: CallbackQuery, state: FSMContext):
+            server = int(cq.data.split(":", 1)[1])
+            await state.set_state(CloneStates.country_search)
+            await state.update_data(country_search_server=server)
+            await self.show(cq.message, "<h2>🔎 Search country</h2><blockquote>Send a country name or code. You can type part of the name.</blockquote>", InlineKeyboardMarkup(inline_keyboard=[[ui.premium_button(text="❌ Cancel", callback_data=("cl_srv:1" if server == 1 else "cl_srv:2"))]]))
+            await cq.answer()
+
+        @dp.message(StateFilter(CloneStates.country_search))
+        async def on_country_search(message: Message, state: FSMContext):
+            query = (message.text or "").strip().casefold()
+            data = await state.get_data()
+            await state.clear()
+            server = int(data.get("country_search_server", 2))
+            if not query:
+                return await message.answer("Please send a country name or code.")
+            if server == 1:
+                rows = await asyncio.to_thread(self.server1_rows)
+            else:
+                try:
+                    rows = await asyncio.to_thread(api_countries, self.endpoint(), self.api_key(), self.markup())
+                except ApiError as exc:
+                    await self.alert_owner(str(exc))
+                    return await message.answer(ui._t(self.user_doc(message.from_user), "alert_busy"))
+            matched = [r for r in rows if query in str(r.get("name", "")).casefold() or query in str(r.get("code", "")).casefold()]
+            account = self.user_doc(message.from_user)
+            if not matched:
+                return await message.answer("No matching countries found. Try another name or code.")
+            await self.show(message, ui.buy_text(matched, 0, account, server=server), ui.countries_markup(matched, 0, account, server=server), edit=False)
+
         @dp.callback_query(F.data.startswith("cl_s1p:"))
         async def cb_s1_page(cq: CallbackQuery):
             try:
@@ -1205,7 +1236,6 @@ class CloneApp:
         LAST_ERROR.pop(self.slot, None)
         logger.info("clone %s started (owner %s, @%s)",
                     self.slot, self.owner_id, self.username)
-        await self._notify_restart()
         try:
             await self.dp.start_polling(
                 self.bot,
