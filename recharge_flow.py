@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import logging
 import math
+import os
 import secrets
 
 from aiogram import F
@@ -41,6 +42,7 @@ from payment_settings import (
 from config import BINANCE_PAY_ID, BINANCE_QR_URL, FAMPAY_UPI
 import fampay_settings
 import gateway_settings
+import prime_pay
 from rich_messages import UPI_EMOJI_ID, upi_icon
 
 logger = logging.getLogger(__name__)
@@ -109,9 +111,13 @@ class RechargeState(StatesGroup):
     admin_cwallet_url = State()
     admin_binance_key = State()
     admin_binance_secret = State()
+    admin_prime_pay_key = State()
+    admin_prime_pay_secret = State()
 
 
 GATEWAY_PROMPTS = {
+    "prime_pay_api_key": ("Prime Pay API Key", "Send the Static Crypto key starting with <code>pws_</code>."),
+    "prime_pay_webhook_secret": ("Prime Pay Webhook Secret", "Send the signing secret from your Static Crypto account. Register <code>https://YOUR-HOST/webhooks/prime-pay</code> in Prime Wallet."),
     "upi_api_key": (
         "🔑 <b>UPI API Key</b>",
         "Send the UPI payment-link gateway API key (the <code>api_key</code> value).",
@@ -139,6 +145,8 @@ GATEWAY_PROMPTS = {
 }
 
 GATEWAY_STATES = {
+    "prime_pay_api_key": RechargeState.admin_prime_pay_key,
+    "prime_pay_webhook_secret": RechargeState.admin_prime_pay_secret,
     "upi_api_key": RechargeState.admin_upi_key,
     "upi_api_url": RechargeState.admin_upi_url,
     "cwallet_api_key": RechargeState.admin_cwallet_key,
@@ -148,7 +156,7 @@ GATEWAY_STATES = {
 }
 
 
-def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, settings_col, ADMIN_IDS):
+def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, settings_col, ADMIN_IDS, *, prime_addresses=None):
     # The FamPay API key lives in this same settings collection (admin panel).
     fampay_settings.bind(settings_col)
     gateway_settings.bind(settings_col)
@@ -1459,81 +1467,83 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
     # ==============================
     # USDT (CWALLET API, AUTOMATIC)
     # ==============================
-    async def show_usdt_networks(target, state: FSMContext, edit=False):
-        await state.clear()
-        networks = get_usdt_networks(settings_col)
-        kb = InlineKeyboardBuilder()
+    address_locks = [asyncio.Lock() for _ in range(64)]
 
-        ordered = [n for n in SUPPORTED_USDT_NETWORKS if n in networks]
-        ordered.extend(n for n in networks if n not in ordered)
-        for network in ordered:
-            kb.button(
-                text=f"💵 {network}",
-                callback_data=f"usdt_network:{_network_token(network)}",
-            )
-        kb.button(text="⬅️ Back to Crypto Menu", callback_data="recharge_crypto")
-        kb.adjust(1)
-
-        if networks:
-            text = (
-                "<h2>💵 USDT Direct Network Deposit</h2>"
-                f"<blockquote>💱 <b>Rate:</b> <code>1 USDT = ₹{USDT_TO_INR}</code> · <b>Min:</b> <code>{MIN_USDT} USDT</code><br>"
-                "⚠️ <b>Important:</b> Always send USDT on the exact network you select below. Cross-network transfers cannot be recovered.</blockquote>"
-                "<p>👇 <i>Select your preferred USDT network:</i></p>"
-            )
-        else:
-            text = (
-                "<h2>💵 USDT Deposit</h2>"
-                "<blockquote>⚠️ No USDT network is configured right now. Please contact <b>Support</b>.</blockquote>"
-            )
-
-        if edit:
-            try:
-                await target.edit_text(text, parse_mode="HTML", reply_markup=kb.as_markup())
-            except Exception:
-                await _delete_message(target)
-                await target.answer(text, parse_mode="HTML", reply_markup=kb.as_markup())
-        else:
-            await target.answer(text, parse_mode="HTML", reply_markup=kb.as_markup())
-        await state.set_state(RechargeState.choose_method)
+    def prime_credentials(uid):
+        settings = get_settings(settings_col)
+        if (prime_addresses is None or not (os.getenv("PORT") or "").isdigit()
+                or not settings.get("crypto_enabled", True) or not settings.get("usdt_enabled", True)):
+            return None
+        user = users_col.find_one({"_id": uid}) or {}
+        if not user.get("recharge_terms_accepted"):
+            return None
+        key, _ = gateway_settings.resolve("prime_pay_api_key", settings_col)
+        secret, _ = gateway_settings.resolve("prime_pay_webhook_secret", settings_col)
+        return key if key and secret else None
 
     @dp.callback_query(F.data == "recharge_usdt")
     async def recharge_usdt(cq: CallbackQuery, state: FSMContext):
-        settings = get_settings(settings_col)
-        if not settings.get("crypto_enabled", True) or not settings.get("usdt_enabled", True):
-            await cq.answer("⚠️ USDT deposits are currently unavailable.", show_alert=True)
+        if cq.message.chat.type != "private" or not await asyncio.to_thread(prime_credentials, cq.from_user.id):
+            await cq.answer("USDT deposits are currently unavailable.", show_alert=True)
             return
-        await show_usdt_networks(cq.message, state, edit=True)
-        await cq.answer()
-
-    @dp.callback_query(F.data.startswith("usdt_network:"))
-    async def usdt_network_selected(cq: CallbackQuery, state: FSMContext):
-        token = cq.data.split(":", 1)[1]
-        network = _resolve_network(settings_col, token)
-        networks = get_usdt_networks(settings_col)
-        if not network or network not in networks:
-            await cq.answer("This network is no longer available.", show_alert=True)
-            return
-
-        address = networks[network]
-        await _delete_message(cq.message)
+        await state.clear()
         kb = InlineKeyboardBuilder()
-        kb.button(text="📋 Copy Deposit Address", copy_text=CopyTextButton(text=address))
-        kb.button(text="✅ I Have Paid — Submit TXID", callback_data=f"usdt_paid:{_network_token(network)}")
+        for route, label in prime_pay.LABELS.items():
+            kb.button(text=label, callback_data=f"prime_usdt:{route}")
+        kb.button(text="⬅️ Back", callback_data="recharge_crypto")
+        kb.adjust(1)
+        await cq.answer()
+        await cq.message.edit_text(
+            "<b>USDT — Automatic Deposit</b>\nChoose BEP20 or Polygon. Your personal "
+            "deposit address is generated on your first network selection and has no expiry.",
+            parse_mode="HTML", reply_markup=kb.as_markup(),
+        )
+
+    @dp.callback_query(F.data.startswith("prime_usdt:"))
+    async def prime_usdt_selected(cq: CallbackQuery, state: FSMContext):
+        uid = cq.from_user.id
+        route = cq.data.split(":", 1)[1]
+        if route not in prime_pay.LABELS or cq.message.chat.type != "private":
+            await cq.answer("Network unavailable.", show_alert=True)
+            return
+        key = await asyncio.to_thread(prime_credentials, uid)
+        if not key:
+            await cq.answer("USDT deposits are currently unavailable.", show_alert=True)
+            return
+        await cq.answer()
+        await state.clear()
+        try:
+            async with address_locks[uid % len(address_locks)]:
+                deposit = await asyncio.to_thread(prime_pay.provision, prime_addresses, uid, key)
+        except Exception:
+            logger.warning("Prime Pay address provisioning failed")
+            await cq.message.answer("Deposit address unavailable. Please try again later.")
+            return
+        if route not in deposit["networks"]:
+            await cq.message.answer("This network is not available for USDT deposits right now. Please choose another network.")
+            return
+        label = prime_pay.LABELS[route]
+        address = deposit["address"]
+        kb = InlineKeyboardBuilder()
+        kb.button(text="Open Deposit Page / QR", url=deposit["deposit_url"])
+        kb.button(text="Copy Deposit Address", copy_text=CopyTextButton(text=address))
         kb.button(text="⬅️ Change Network", callback_data="recharge_usdt")
         kb.adjust(1)
-        text = (
-            f"<h2>💵 USDT Deposit — {escape(network)}</h2>"
-            f"<blockquote>🌐 <b>Selected Network:</b> <code>{escape(network)}</code><br>"
-            f"📍 <b>Deposit Address:</b><br><tg-spoiler><code>{escape(address)}</code></tg-spoiler><br>"
-            f"💵 <b>Minimum Deposit:</b> <code>{MIN_USDT} USDT</code> (<code>1 USDT = ₹{USDT_TO_INR}</code>)</blockquote>"
-            "<blockquote>⚡ <b>Steps to Credit Wallet</b><br>"
-            "1. Copy the deposit address above.<br>"
-            f"2. Send USDT on the <b>{escape(network)}</b> network only.<br>"
-            "3. Once confirmed, tap <b>✅ I Have Paid — Submit TXID</b> and paste your TXID.</blockquote>"
+        await cq.message.answer(
+            f"<b>USDT Deposit — {label}</b>\n\n"
+            f"Your permanent address: <code>{escape(address)}</code>\n"
+            f"Minimum: <b>{escape(deposit['minimum'])} USDT</b> · 1 USDT = ₹{USDT_TO_INR}\n\n"
+            f"1. In your wallet, choose <b>USDT</b> and <b>{label}</b> only.\n"
+            "2. Copy your address or scan the QR for that exact coin and network. "
+            "Do not send other coins or use other networks.\n"
+            "3. Your balance is credited automatically after confirmation. No TXID or invoice is needed.\n\n"
+            "Below-minimum transfers wait until deposits of the same coin on the same network reach the minimum.",
+            parse_mode="HTML", reply_markup=kb.as_markup(),
         )
-        await cq.message.answer(text, parse_mode="HTML", reply_markup=kb.as_markup())
-        await cq.answer()
+
+    @dp.callback_query(F.data.startswith("usdt_network:"))
+    async def legacy_usdt_network(cq: CallbackQuery):
+        await cq.answer("This address screen has moved. Reopen USDT from the deposit menu.", show_alert=True)
 
     @dp.callback_query(F.data.startswith("usdt_paid:"))
     async def usdt_paid(cq: CallbackQuery, state: FSMContext):
@@ -2106,6 +2116,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             "fampay": "FAMPAY",
             "binance": "BINANCE PAY",
             "cwallet_usdt": "USDT",
+            "prime_pay": "USDT (AUTO)",
             "cwallet_manual": "CWALLET MANUAL",
             "oxapay": "ALL COINS",
         }
@@ -2338,7 +2349,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             text=f"🏦 Manual UPI: {'ON ✅' if settings.get('manual_upi_enabled', False) else 'OFF ❌'}",
             callback_data="pset_toggle:manual_upi",
         )
-        kb.button(text="⚙️ USDT Network Addresses", callback_data="pset_usdt_networks")
+        kb.button(text="⚙️ Legacy USDT Addresses", callback_data="pset_usdt_networks")
         kb.button(
             text=f"🆔 Manual Cwallet ID: {str(settings.get('cwallet_manual_id', '47588130'))[:20]}",
             callback_data="pset_manual_id",
@@ -2369,6 +2380,9 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         kb.button(text=f"🔐 Binance Secret: {bn_secret_masked}", callback_data="pset_binance_secret")
         if bn_key_set or bn_secret_set:
             kb.button(text="🗑 Clear Binance Keys", callback_data="pset_binance_clear")
+        for field in ("prime_pay_api_key", "prime_pay_webhook_secret"):
+            masked, _, _ = gateway_settings.status(field, settings_col)
+            kb.button(text=f"{gateway_settings.FIELDS[field]}: {masked}", callback_data=f"pset:{field}")
         kb.button(text="⬅️ Admin Panel", callback_data="admin_refresh")
         kb.button(text="❌ Close", callback_data="pset_close")
         kb.adjust(2, 1, 2, 2, 1, 1, 1, 2, 1, 2, 1, 1, 2, 2, 1, 1, 1)
@@ -2378,7 +2392,6 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         if state:
             await state.clear()
         settings = get_settings(settings_col)
-        configured_count = len(get_usdt_networks(settings_col))
         manual_qr_status = "Set ✅" if settings.get("manual_upi_qr_file_id") else "Not set ❌"
         fampay_masked, fampay_source, fampay_set = fampay_settings.status(settings_col)
         upi_key_masked, upi_key_src, _upi_key_set = gateway_settings.status("upi_api_key", settings_col)
@@ -2393,7 +2406,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"• <b>Active INR Gateway:</b> <code>{escape(str(settings.get('active_inr_gateway') or 'Disabled').upper())}</code><br>"
             f"• <b>Binance Pay:</b> <code>{'ON ✅' if settings.get('binance_enabled', True) else 'OFF ❌'}</code><br>"
             f"• <b>Crypto Menu (OxaPay):</b> <code>{'ON ✅' if settings.get('crypto_enabled', True) else 'OFF ❌'}</code><br>"
-            f"• <b>USDT Auto (Cwallet):</b> <code>{'ON ✅' if settings.get('usdt_enabled', True) else 'OFF ❌'}</code> (<code>{configured_count}</code> networks)</blockquote>"
+            f"• <b>USDT Auto (Prime Pay):</b> <code>{'ON ✅' if settings.get('usdt_enabled', True) else 'OFF ❌'}</code> (BEP20 / Polygon)</blockquote>"
             "<blockquote>🧾 <b>Manual Approval Gateways</b><br>"
             f"• <b>Cwallet Manual:</b> <code>{'ON ✅' if settings.get('cwallet_manual_enabled', True) else 'OFF ❌'}</code> (ID: <code>{escape(str(settings.get('cwallet_manual_id', '47588130')))}</code>)<br>"
             f"• <b>Manual UPI:</b> <code>{'ON ✅' if settings.get('manual_upi_enabled', False) else 'OFF ❌'}</code><br>"
@@ -2747,8 +2760,8 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
 
     # ---- UPI / Cwallet gateway credentials (admin panel only) ----
     async def _gateway_prompt(cq: CallbackQuery, state: FSMContext, field: str):
-        if not is_admin(cq.from_user.id):
-            await cq.answer("Not authorized.", show_alert=True)
+        if not is_admin(cq.from_user.id) or (field.startswith("prime_pay_") and cq.message.chat.type != "private"):
+            await cq.answer("Use the admin panel in private chat.", show_alert=True)
             return
         await state.clear()
         title, hint = GATEWAY_PROMPTS[field]
@@ -2800,7 +2813,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             await state.update_data(last_msg=prompt.message_id)
             return
         except Exception as exc:  # pragma: no cover - DB hiccup
-            logger.warning("Gateway setting %s save failed: %r", field, exc)
+            logger.warning("Gateway setting %s save failed", field)
             prompt = await message.answer(
                 "❌ Could not save that value. Please try again.",
                 reply_markup=_back_kb("pset_back").as_markup(),
@@ -2814,6 +2827,18 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             parse_mode="HTML",
         )
         await show_payment_settings(message, state=state, edit=False)
+
+    @dp.callback_query(F.data.in_(("pset:prime_pay_api_key", "pset:prime_pay_webhook_secret")))
+    async def pset_prime_pay(cq: CallbackQuery, state: FSMContext):
+        await _gateway_prompt(cq, state, cq.data.split(":", 1)[1])
+
+    @dp.message(StateFilter(RechargeState.admin_prime_pay_key), F.chat.type == "private")
+    async def admin_prime_pay_key(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "prime_pay_api_key")
+
+    @dp.message(StateFilter(RechargeState.admin_prime_pay_secret), F.chat.type == "private")
+    async def admin_prime_pay_secret(message: Message, state: FSMContext):
+        await _gateway_save(message, state, "prime_pay_webhook_secret")
 
     @dp.callback_query(F.data == "pset_upi_key")
     async def pset_upi_key(cq: CallbackQuery, state: FSMContext):

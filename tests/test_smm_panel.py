@@ -1,4 +1,4 @@
-"""Tests for the manual-only SMM admin flow and panel helpers."""
+"""Tests for the SMM catalog and manual admin flow and panel helpers."""
 
 import pathlib
 import sys
@@ -7,7 +7,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from smm_panel import normalize_currency, render_description_block  # noqa: E402
+from smm_panel import normalize_currency, render_description_block, catalog_services  # noqa: E402
 
 SMM_SOURCE = (ROOT / "smm.py").read_text(encoding="utf-8")
 
@@ -46,19 +46,17 @@ class SMMDescriptionTests(unittest.TestCase):
 
 
 class SMMAdminManualFlowTests(unittest.TestCase):
-    def test_bulk_import_controls_and_callbacks_are_removed(self):
-        for removed in (
-            "smma_import",
-            "smma_imp:",
-            "Import Services",
-            "Import Catalog",
-            "Import Markup",
-            "Auto-match",
-            "Entire catalog",
-            "import_provider_catalog",
-            "import_markup_percent",
-        ):
-            self.assertNotIn(removed, SMM_SOURCE)
+    def test_catalog_import_filters_platform_and_order_type(self):
+        base = dict(service=10, name="Example", rate="0.20123", min="10", max="100", type="Default")
+        rows = [dict(base, category=category) for category in
+                ["Telegram Bot Starts", "Instagram Followers", "YouTube Subscribers", "TikTok Views"]]
+        rows += [dict(base, category="Telegram Poll Votes", type="Poll"),
+                 dict(base, category="Telegram Other", rate="NaN")]
+        result = list(catalog_services(rows, "USD"))
+        self.assertEqual([slug for slug, _ in result], ["telegram", "instagram", "youtube"])
+        self.assertEqual(result[0][1]["category"], "Telegram Bot Starts")
+        self.assertEqual(result[0][1]["provider_cost_per_1000"], 20.13)
+        self.assertIn('smm_api_call(panel, "services")', SMM_SOURCE)
 
     def test_manual_service_entry_flow_is_available(self):
         for required in (
@@ -103,10 +101,10 @@ class SMMAdminManualFlowTests(unittest.TestCase):
         ):
             self.assertIn(required, SMM_SOURCE)
 
-    def test_customer_categories_are_limited_to_telegram_and_instagram(self):
+    def test_customer_categories_include_youtube(self):
         self.assertIn('{"slug": "telegram"', SMM_SOURCE)
         self.assertIn('{"slug": "instagram"', SMM_SOURCE)
-        self.assertNotIn("youtube", SMM_SOURCE.lower())
+        self.assertIn('{"slug": "youtube"', SMM_SOURCE)
 
 
 if __name__ == "__main__":

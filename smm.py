@@ -1,6 +1,7 @@
 """SMM reseller module for aiogram 3."""
 
 import asyncio
+import hashlib
 import logging
 import math
 import os
@@ -20,7 +21,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bson import ObjectId
 from pymongo import ReturnDocument
 
-from smm_panel import normalize_currency, render_description_block
+from smm_panel import normalize_currency, render_description_block, catalog_services
 from command_screens import NOOP_STATE, OPENING_SERVICE, open_screen
 import sales_log
 
@@ -35,6 +36,7 @@ ADMIN_SERVICES_PER_PAGE = 10
 PLATFORM_PRESETS = (
     {"slug": "telegram", "name": "Telegram", "emoji": "✈️"},
     {"slug": "instagram", "name": "Instagram", "emoji": "📸"},
+    {"slug": "youtube", "name": "YouTube", "emoji": "▶️"},
 )
 BOT_USERNAME = os.getenv("SMM_BOT_USERNAME", os.getenv("BOT_USERNAME", "")).lstrip("@")
 # Always fall back to the shared branding value so a log footer can never lose
@@ -305,7 +307,9 @@ async def smm_api_call(panel: dict, action: str, **params):
     for attempt in range(2):
         try:
             async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.post(panel["api_url"], data=payload) as resp:
+                async with session.post(panel["api_url"], data=payload, allow_redirects=False) as resp:
+                    if not 200 <= resp.status < 300:
+                        return False, {"error": "Panel HTTP request failed"}, "Panel HTTP request failed"
                     raw_text = await resp.text()
                     try:
                         data = await resp.json(content_type=None)
@@ -340,7 +344,7 @@ def parse_status_map(data, provider_ids):
     return found
 
 
-def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, public_log_id):
+def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, public_log_id, *, catalog_only=False, catalog_markup=None):
     smm_platforms = db["smm_platforms"]
     smm_services = db["smm_services"]
     smm_orders = db["smm_orders"]
@@ -354,10 +358,12 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             return "instagram"
         if "telegram" in compact:
             return "telegram"
+        if "youtube" in compact:
+            return "youtube"
         return None
 
     def ensure_builtin_platforms():
-        """Seed the two supported SMM categories without deleting legacy rows."""
+        """Seed the supported SMM categories without deleting legacy rows."""
         existing = list(smm_platforms.find({}))
         for preset in PLATFORM_PRESETS:
             slug = preset["slug"]
@@ -371,7 +377,8 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 result = smm_platforms.insert_one({**fields, "created_at": datetime.utcnow()})
                 existing.append({"_id": result.inserted_id, **fields})
 
-    ensure_builtin_platforms()
+    if not catalog_only:
+        ensure_builtin_platforms()
 
     def supported_platforms():
         rows = list(smm_platforms.find({"slug": {"$in": [p["slug"] for p in PLATFORM_PRESETS]}}))
@@ -421,10 +428,12 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
 
     def get_service_rate_1k(svc: dict, uid: int = None) -> float:
         base = float(svc.get("price_per_1000", 0.0) or 0.0)
+        if catalog_markup is not None:
+            return round(max(base, float(svc.get("provider_cost_per_1000", 0) or 0))
+                         * (1 + catalog_markup() / 100), 2)
         pct = get_user_discount(uid)
-        if pct <= 0:
-            return round(base, 2)
-        return round(base * (1.0 - pct / 100.0), 2)
+        cost = float(svc.get("provider_cost_per_1000", 0) or 0)
+        return max(cost, round(base * (1.0 - pct / 100.0), 2))
 
     def get_panel_for_service(svc: dict):
         pid = svc.get("panel_id") if svc else None
@@ -711,7 +720,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
     def build_smm_menu_text_and_kb(user_id: int):
         balance = get_balance_inr(user_id)
         kb = InlineKeyboardBuilder()
-        open_orders = smm_orders.count_documents({
+        open_orders = 0 if catalog_only else smm_orders.count_documents({
             "user_id": user_id,
             "$or": [
                 {"status_norm": {"$in": ["pending", "in_progress", "placing", "unknown"]}},
@@ -725,6 +734,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             text = (
                 "<h2>🚀 Social Boost Center</h2>"
                 + card(
+                    "🚧 <b>Catalog is unavailable.</b>" if catalog_only else
                     "🚧 <b>Ordering is paused.</b> Existing orders are safe.",
                     f"💰 <b>Wallet:</b> <code>{h(inr(balance))}</code>",
                     f"📦 <b>Open orders:</b> <code>{open_orders}</code>",
@@ -736,7 +746,8 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             text = (
                 "<h2>🚀 Social Boost Center</h2>"
                 + card(
-                    "✨ Grow your Telegram and Instagram with a simple, secure order flow.",
+                    "Browse the shared Telegram, Instagram and YouTube catalog." if catalog_only else
+                    "✨ Grow your Telegram, Instagram and YouTube with a simple, secure order flow.",
                     f"💰 <b>Wallet balance:</b> <code>{h(inr(balance))}</code>",
                     f"📦 <b>Active orders:</b> <code>{open_orders}</code>",
                 )
@@ -751,6 +762,9 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                         callback_data=f"smm_plat:{platform['_id']}:0",
                     )
                 kb.adjust(2)
+        if catalog_only:
+            kb.row(InlineKeyboardButton(text="⬅️ Main Menu", callback_data="cl_home"))
+            return text, kb.as_markup()
         kb.row(
             InlineKeyboardButton(text="📊 Check Order Status", callback_data="smm_status_menu"),
             InlineKeyboardButton(text="📜 History", callback_data="smm_history"),
@@ -916,6 +930,31 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             return await cq.answer("❌ Platform not found.", show_alert=True)
 
         service_filter = {"platform_id": platform["_id"], "active": {"$ne": False}}
+        category_token = parts[3] if len(parts) == 4 else None
+        categories = await asyncio.to_thread(smm_services.distinct, "category", service_filter)
+        category_map = {hashlib.sha256(name.encode()).hexdigest()[:12]: name
+                        for name in sorted(c for c in categories if isinstance(c, str) and c)}
+        if category_map and not category_token:
+            rows = list(category_map.items()) + [("manual", "Other / Manual Services")]
+            pages = (len(rows) + PUBLIC_SERVICES_PER_PAGE - 1) // PUBLIC_SERVICES_PER_PAGE
+            page = min(page, pages - 1)
+            kb = InlineKeyboardBuilder()
+            for token, name in rows[page * PUBLIC_SERVICES_PER_PAGE:(page + 1) * PUBLIC_SERVICES_PER_PAGE]:
+                kb.button(text=button_label(name), callback_data=f"smm_plat:{platform_id}:0:{token}")
+            kb.adjust(1)
+            for index, label in ((page - 1, "⬅️ Previous"), (page + 1, "Next ➡️")):
+                if 0 <= index < pages:
+                    kb.row(InlineKeyboardButton(text=label, callback_data=f"smm_plat:{platform_id}:{index}"))
+            kb.row(InlineKeyboardButton(text="🔙 Platforms", callback_data="smm_open"))
+            await edit_html(cq.message, f"<h2>{h(platform['name'])} Categories</h2>" + card("Choose a category."), kb.as_markup())
+            return await cq.answer()
+        if category_token == "manual":
+            service_filter["category"] = None
+        elif category_token in category_map:
+            service_filter["category"] = category_map[category_token]
+        elif category_token:
+            return await cq.answer("Category no longer available.", show_alert=True)
+        suffix = f":{category_token}" if category_token else ""
 
         def _load_services():
             total = smm_services.count_documents(service_filter)
@@ -931,14 +970,14 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         total_pages = max(1, (total_services + PUBLIC_SERVICES_PER_PAGE - 1) // PUBLIC_SERVICES_PER_PAGE)
         page = min(page, total_pages - 1)
         kb = InlineKeyboardBuilder()
-        title = f"{platform.get('emoji', '📱')} {platform['name']} Services"
+        title = f"{platform['name']} · {category_map.get(category_token, 'Services')}"
         if not services:
             text = f"<h2>{h(title)}</h2>" + card("😔 <i>No services are available here yet.</i>")
         else:
             disc = get_user_discount(cq.from_user.id)
             card_lines = [
                 "👇 Choose a service. All rates are shown per <b>1,000</b>.",
-                "Your wallet is charged only after you confirm.",
+                "Catalog preview — checkout is not yet available." if catalog_only else "Your wallet is charged only after you confirm.",
                 f"📦 <b>Available:</b> <code>{total_services:,}</code> · <b>Page:</b> <code>{page + 1}/{total_pages}</code>",
             ]
             if disc > 0:
@@ -953,12 +992,13 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             kb.adjust(1)
             nav = []
             if page > 0:
-                nav.append(InlineKeyboardButton(text="⬅️ Previous", callback_data=f"smm_plat:{platform_id}:{page - 1}"))
+                nav.append(InlineKeyboardButton(text="⬅️ Previous", callback_data=f"smm_plat:{platform_id}:{page - 1}{suffix}"))
             if page + 1 < total_pages:
-                nav.append(InlineKeyboardButton(text="Next ➡️", callback_data=f"smm_plat:{platform_id}:{page + 1}"))
+                nav.append(InlineKeyboardButton(text="Next ➡️", callback_data=f"smm_plat:{platform_id}:{page + 1}{suffix}"))
             if nav:
                 kb.row(*nav)
-        kb.row(InlineKeyboardButton(text="🔙 Platforms", callback_data="smm_open"))
+        kb.row(InlineKeyboardButton(text="🔙 Categories" if category_token else "🔙 Platforms",
+                                    callback_data=f"smm_plat:{platform_id}:0" if category_token else "smm_open"))
         await edit_html(cq.message, text, kb.as_markup())
         await cq.answer()
 
@@ -994,8 +1034,15 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
             svc = smm_services.find_one({"_id": ObjectId(service_id)})
         except Exception:
             svc = None
-        if not svc:
+        if not svc or svc.get("active") is False:
             return await cq.answer("❌ Service not found.", show_alert=True)
+        if catalog_only:
+            kb = InlineKeyboardBuilder()
+            kb.button(text="⬅️ Categories", callback_data=f"smm_plat:{svc['platform_id']}:0")
+            await edit_html(cq.message, f"<h2>{h(svc['name'])}</h2>" + provider_description_block(svc)
+                            + card(f"Rate: {h(inr(get_service_rate_1k(svc)))}/1,000",
+                                   f"Quantity: {svc['min']}–{svc['max']}", "Catalog preview only."), kb.as_markup())
+            return await cq.answer()
         await state.update_data(service_id=service_id)
         await state.set_state(SMMUser.waiting_quantity)
         kb = InlineKeyboardBuilder()
@@ -1006,6 +1053,9 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         kb.row(InlineKeyboardButton(text="❌ Cancel", callback_data="smm_open"))
         await edit_html(cq.message, service_prompt(svc, get_balance_inr(cq.from_user.id), cq.from_user.id), kb.as_markup())
         await cq.answer()
+
+    if catalog_only:
+        return None, smm_send_menu
 
     async def ask_for_link(target, state: FSMContext, qty: int, edit: bool, uid: int = None):
         data = await state.get_data()
@@ -1486,7 +1536,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         service_count = smm_services.count_documents({"active": {"$ne": False}})
         kb = InlineKeyboardBuilder()
         kb.row(
-            InlineKeyboardButton(text="📂 Manage Telegram / Instagram", callback_data="smma_listplat"),
+            InlineKeyboardButton(text="📂 Manage Platforms", callback_data="smma_listplat"),
             InlineKeyboardButton(text="🏢 Manage Panels", callback_data="smma_listpanels"),
         )
         kb.row(
@@ -1520,7 +1570,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 f"📢 <b>Public log:</b> {pub_status}",
             )
             + warn
-            + "<p><i>Customer categories are fixed to Telegram and Instagram. Add each service manually from its category screen; API keys are added and updated here.</i></p>"
+            + "<p><i>Customer categories are fixed to Telegram, Instagram and YouTube. Add services manually or sync the supported panel catalog from Manage Panels.</i></p>"
         )
         if edit:
             await edit_html(msg, text, kb.as_markup())
@@ -1692,7 +1742,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                     f"💰 <b>Provider balance:</b> <code>{h(resp.get('balance', '—'))} {h(resp.get('currency', panel['currency']))}</code>",
                     f"💱 <b>Rate currency:</b> <code>{h(panel['currency'])}</code>",
                 )
-                + "<p><i>Open Manage Telegram / Instagram to add each service manually.</i></p>"
+                + "<p><i>Open Manage Panels to sync the catalog, or Manage Platforms to add services manually.</i></p>"
             )
         else:
             text = (
@@ -1736,6 +1786,8 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         svc_count = smm_services.count_documents({"panel_id": panel["_id"]})
         kb = InlineKeyboardBuilder()
         kb.row(InlineKeyboardButton(text="🔑 Update API Key", callback_data=f"smma_setkey:{pid}"))
+        if is_catalog_panel(panel):
+            kb.row(InlineKeyboardButton(text="📥 Sync Telegram / Instagram / YouTube", callback_data=f"smma_sync:{pid}"))
         kb.row(
             InlineKeyboardButton(text=f"💱 Rates in USD {' (selected)' if panel.get('currency', 'USD') != 'INR' else ''}", callback_data=f"smma_cur:{pid}:USD"),
             InlineKeyboardButton(text=f"Rates in INR {' (selected)' if panel.get('currency') == 'INR' else ''}", callback_data=f"smma_cur:{pid}:INR"),
@@ -1756,6 +1808,61 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         )
         await edit_html(cq.message, text, kb.as_markup())
         await cq.answer()
+
+    def is_catalog_panel(panel):
+        return urlparse(str(panel.get("api_url") or "")).hostname in {
+            "cheapestsmmpanels.com", "www.cheapestsmmpanels.com",
+        }
+
+    catalog_lock = asyncio.Lock()
+
+    @dp.callback_query(F.data.startswith("smma_sync:"))
+    async def smma_sync_catalog(cq: CallbackQuery):
+        if not is_admin(cq.from_user.id) or cq.message.chat.type != "private":
+            return await cq.answer("Use the admin panel in private chat.", show_alert=True)
+        pid = cq.data.split(":", 1)[1]
+        if not ObjectId.is_valid(pid):
+            return await cq.answer("Panel not found.", show_alert=True)
+        panel = await asyncio.to_thread(smm_panels.find_one, {"_id": ObjectId(pid)})
+        if not panel or not is_catalog_panel(panel):
+            return await cq.answer("This sync is only for cheapestsmmpanels.com.", show_alert=True)
+        if catalog_lock.locked():
+            return await cq.answer("Catalog sync already running.", show_alert=True)
+        await cq.answer("Fetching provider catalog…")
+        async with catalog_lock:
+            ok, payload, _ = await smm_api_call(panel, "services")
+            if not ok or not isinstance(payload, list):
+                return await cq.message.answer("Catalog could not be loaded. Check the panel API URL and key.")
+
+            def save():
+                platforms = {row["slug"]: row["_id"] for row in supported_platforms()}
+                count = 0
+                for slug, fields in catalog_services(payload, panel.get("currency", "USD")):
+                    if slug not in platforms:
+                        continue
+                    key = {"panel_id": panel["_id"], "provider_service_id": fields["provider_service_id"]}
+                    fields = {**fields, "platform_id": platforms[slug], "catalog_imported": True}
+                    existing = smm_services.find_one({**key, "provider_service_id": {"$in": [key["provider_service_id"], str(key["provider_service_id"])]}})
+                    if existing:
+                        if not existing.get("catalog_imported"):
+                            continue
+                        fields.pop("name")  # preserve admin edits
+                        smm_services.update_one({"_id": existing["_id"]}, {"$set": fields})
+                    else:
+                        smm_services.update_one(key, {"$setOnInsert": {
+                            **fields, "panel_id": panel["_id"], "active": True,
+                            "price_per_1000": round(fields["provider_cost_per_1000"] * 1.2, 2),
+                        }}, upsert=True)
+                    count += 1
+                return count
+
+            try:
+                count = await asyncio.to_thread(save)
+            except Exception:
+                logger.exception("SMM catalog sync failed")
+                return await cq.message.answer("Catalog sync did not complete. You can retry safely.")
+            await cq.message.answer(f"Synced {count:,} supported services across Telegram, Instagram and YouTube. "
+                                    "New services start at provider cost + 20%. Existing prices and manual services are kept.")
 
     @dp.callback_query(F.data.startswith("smma_setkey:"))
     async def smma_setkey(cq: CallbackQuery, state: FSMContext):
@@ -1909,7 +2016,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
     async def smma_addplat(cq: CallbackQuery):
         if not is_admin(cq.from_user.id):
             return await cq.answer("Not authorized.", show_alert=True)
-        await cq.answer("SMM categories are fixed to Telegram and Instagram.", show_alert=True)
+        await cq.answer("SMM categories are fixed to Telegram, Instagram and YouTube.", show_alert=True)
 
     @dp.callback_query(F.data == "smma_listplat")
     async def smma_listplat(cq: CallbackQuery):
@@ -1925,7 +2032,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         kb.adjust(1)
         kb.row(InlineKeyboardButton(text="🔙 Back", callback_data="smma_back"))
         text = (
-            "<h2>📂 Telegram &amp; Instagram Categories</h2>"
+            "<h2>📂 Telegram, Instagram &amp; YouTube</h2>"
             + card("These are the only customer-facing SMM categories. Choose one to manage its services.")
         )
         await edit_html(cq.message, text, kb.as_markup())
@@ -1989,7 +2096,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
     async def smma_rmplat(cq: CallbackQuery):
         if not is_admin(cq.from_user.id):
             return await cq.answer("Not authorized.", show_alert=True)
-        await cq.answer("Telegram and Instagram categories are fixed and cannot be removed.", show_alert=True)
+        await cq.answer("Telegram, Instagram and YouTube categories are fixed and cannot be removed.", show_alert=True)
 
     @dp.callback_query(F.data.startswith("smma_addsvc:"))
     async def smma_addsvc(cq: CallbackQuery, state: FSMContext):
@@ -2001,7 +2108,7 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
         except Exception:
             platform = None
         if not platform or platform.get("slug") not in {p["slug"] for p in PLATFORM_PRESETS}:
-            return await cq.answer("Choose a Telegram or Instagram category.", show_alert=True)
+            return await cq.answer("Choose a Telegram, Instagram or YouTube platform.", show_alert=True)
         await state.update_data(platform_id=pid)
         panels = list(smm_panels.find({}))
         if not panels:

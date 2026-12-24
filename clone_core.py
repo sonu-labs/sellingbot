@@ -869,12 +869,14 @@ def api_request(base: str, key: str, action: str, **params) -> dict:
     query = {"action": action, "apiKey": key}
     query.update({k: v for k, v in params.items() if v not in (None, "")})
     try:
-        response = requests.get(base, params=query, timeout=API_TIMEOUT)
+        response = requests.get(base, params=query, timeout=API_TIMEOUT, allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            raise ApiError("The stock API rejected the request.")
         payload = response.json()
     except ValueError as exc:
         raise ApiError(f"The API answered with invalid data: {exc}") from exc
     except requests.RequestException as exc:
-        raise ApiError(f"Could not reach the API: {exc}") from exc
+        raise ApiError("Could not reach the stock API.") from None
     if not isinstance(payload, dict):
         raise ApiError("The API answered with invalid data.")
     if str(payload.get("status", "")).lower() == "error":

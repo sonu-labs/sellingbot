@@ -37,9 +37,11 @@ FIELDS: dict[str, str] = {
     "cwallet_api_url": "USDT Cwallet API URL",
     "binance_api_key": "Binance API Key",
     "binance_secret": "Binance Secret Key",
+    "prime_pay_api_key": "Prime Pay API Key",
+    "prime_pay_webhook_secret": "Prime Pay Webhook Secret",
 }
 
-KEY_FIELDS = ("upi_api_key", "cwallet_api_key", "binance_api_key", "binance_secret")
+KEY_FIELDS = ("upi_api_key", "cwallet_api_key", "binance_api_key", "binance_secret", "prime_pay_api_key", "prime_pay_webhook_secret")
 URL_FIELDS = ("upi_api_url", "cwallet_api_url")
 
 DEFAULT_URLS = {
@@ -130,6 +132,8 @@ def validate_value(field: str, raw) -> str:
         raise ValueError("That key is too long.")
     if len(value) < 6:
         raise ValueError("That does not look like an API key (too short).")
+    if field == "prime_pay_api_key" and not value.startswith("pws_"):
+        raise ValueError("Use the Static Crypto API key starting with pws_.")
     return value
 
 
@@ -166,6 +170,8 @@ def _env_value(field: str) -> str:
         "cwallet_api_url": "CWALLET_API_URL",
         "binance_api_key": "BINANCE_API_KEY",
         "binance_secret": "BINANCE_SECRET",
+        "prime_pay_api_key": "PRIME_PAY_API_KEY",
+        "prime_pay_webhook_secret": "PRIME_PAY_WEBHOOK_SECRET",
     }
     name = mapping[field]
     value = getattr(_config, name, None)

@@ -686,6 +686,10 @@ class CloneApp:
         from clone_flows import register_admin_handlers, register_recharge_handlers
         register_recharge_handlers(self, dp, show_home)
         register_admin_handlers(self, dp, show_home)
+        from smm import register_smm_handlers
+        register_smm_handlers(dp, self.bot, self.db, self.users, [], None, None,
+                              catalog_only=True,
+                              catalog_markup=lambda: float(self.settings().get("profit_smm") or 0))
 
     # ===================== history helper =====================
     def history_text(self, user_id: int, account: dict | None = None) -> str:
@@ -728,7 +732,8 @@ class CloneApp:
                                   server=ui.server_title(1, account)), show_alert=True)
 
         @dp.callback_query(F.data == "cl_srv:1")
-        async def cb_s1(cq: CallbackQuery):
+        async def cb_s1(cq: CallbackQuery, state: FSMContext):
+            await state.clear()
             account = self.user_doc(cq.from_user)
             if not self.server1_active():
                 return await cq.answer(ui._t(account, "alert_server_off",
@@ -761,20 +766,23 @@ class CloneApp:
                 except ApiError as exc:
                     await self.alert_owner(str(exc))
                     return await message.answer(ui._t(self.user_doc(message.from_user), "alert_busy"))
-            matched = [r for r in rows if query in str(r.get("name", "")).casefold() or query in str(r.get("code", "")).casefold()]
+            await state.update_data(country_filter=query[:80], country_filter_server=server)
+            matched = self.filter_countries(rows, query[:80])
             account = self.user_doc(message.from_user)
             if not matched:
                 return await message.answer("No matching countries found. Try another name or code.")
             await self.show(message, ui.buy_text(matched, 0, account, server=server), ui.countries_markup(matched, 0, account, server=server), edit=False)
 
         @dp.callback_query(F.data.startswith("cl_s1p:"))
-        async def cb_s1_page(cq: CallbackQuery):
+        async def cb_s1_page(cq: CallbackQuery, state: FSMContext):
             try:
                 page = int(cq.data.split(":", 1)[1])
             except (IndexError, ValueError):
                 page = 0
             await cq.answer()
-            await self.render_server1(cq.message, cq.from_user, page)
+            data = await state.get_data()
+            await self.render_server1(cq.message, cq.from_user, page,
+                                      data.get("country_filter", "") if data.get("country_filter_server") == 1 else "")
 
         @dp.callback_query(F.data.startswith("cl_s1c:"))
         async def cb_s1_country(cq: CallbackQuery):
@@ -801,18 +809,21 @@ class CloneApp:
 
         # ---------- server 2 (stock API) ----------
         @dp.callback_query(F.data == "cl_srv:2")
-        async def cb_s2(cq: CallbackQuery):
+        async def cb_s2(cq: CallbackQuery, state: FSMContext):
+            await state.clear()
             await cq.answer()
             await self.render_countries(cq.message, cq.from_user, 0)
 
         @dp.callback_query(F.data.startswith("cl_cp:"))
-        async def cb_page(cq: CallbackQuery):
+        async def cb_page(cq: CallbackQuery, state: FSMContext):
             try:
                 page = int(cq.data.split(":", 1)[1])
             except (IndexError, ValueError):
                 page = 0
             await cq.answer()
-            await self.render_countries(cq.message, cq.from_user, page)
+            data = await state.get_data()
+            await self.render_countries(cq.message, cq.from_user, page,
+                                       data.get("country_filter", "") if data.get("country_filter_server") == 2 else "")
 
         @dp.callback_query(F.data.startswith("cl_c:"))
         async def cb_country(cq: CallbackQuery):
@@ -1014,7 +1025,12 @@ class CloneApp:
                             show_alert=True)
             return None
 
-    async def render_countries(self, target, from_user, page: int) -> None:
+    @staticmethod
+    def filter_countries(rows, query):
+        return [row for row in rows if any(query in str(row.get(field, "")).casefold()
+                                           for field in ("name", "code"))]
+
+    async def render_countries(self, target, from_user, page: int, query: str = "") -> None:
         try:
             rows = await asyncio.to_thread(api_countries, self.endpoint(),
                                            self.api_key(), self.markup())
@@ -1032,6 +1048,7 @@ class CloneApp:
                 ]),
             )
         account = self.user_doc(from_user)
+        rows = self.filter_countries(rows, query)
         if not rows:
             return await self.show(
                 target,
@@ -1057,12 +1074,12 @@ class CloneApp:
         await self.show(target, ui.servers_text(active, account),
                         ui.servers_markup(active, account))
 
-    async def render_server1(self, target, from_user, page: int) -> None:
+    async def render_server1(self, target, from_user, page: int, query: str = "") -> None:
         account = self.user_doc(from_user)
         if not self.server1_active():
             return await self.show(target, ui.server_off_text(1, account),
                                    ui.servers_markup(False, account))
-        rows = await asyncio.to_thread(self.server1_rows)
+        rows = self.filter_countries(await asyncio.to_thread(self.server1_rows), query)
         if not rows:
             return await self.show(
                 target,
