@@ -92,6 +92,7 @@ def user_name(user: dict | None, fallback: str = "there") -> str:
 def main_menu_markup(user: dict | None = None) -> InlineKeyboardMarkup:
     user = user or {}
     rows = [
+        [premium_button(text="🚀 Social Media Services", callback_data="smm_open")],
         [premium_button(text=f"✈️ {label(user, 'buy_tg')}", callback_data="cl_buy",
                         icon_custom_emoji_id=TELEGRAM_EMOJI_ID)],
         [
@@ -172,10 +173,12 @@ def countries_markup(rows: list[dict], page: int, user: dict | None = None,
     start = page * COUNTRY_PAGE
     buttons: list[InlineKeyboardButton] = []
     for row in rows[start:start + COUNTRY_PAGE]:
-        flag = country_flags.label(row["name"])
+        from rich_messages import RESTRICTED_FLAG_EMOJI_IDS
+        flag_id = RESTRICTED_FLAG_EMOJI_IDS.get(country_flags.alpha2_for(row["name"], row["code"]))
+        flag = row["name"] if flag_id else country_flags.label(row["name"], row["code"])
         buttons.append(premium_button(
             text=f"{flag} — {display_money(user, row['price'])}",
-            callback_data=f"{pick}:{row['code']}",
+            callback_data=f"{pick}:{row['code']}", icon_custom_emoji_id=flag_id,
         ))
     kb_rows: list[list[InlineKeyboardButton]] = _grid(buttons)
     kb_rows.append([premium_button(text="🔎 Search country", callback_data=f"cl_search:{int(server)}")])
@@ -853,6 +856,8 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
             [premium_button(
                 text=f"📈 Server 2 Profit: {profit_percent(cfg, server=2):g}%",
                 callback_data="cl_set:profit_s2")],
+            [premium_button(text=f"SMM Profit: {float(cfg.get('profit_smm') or 0):g}%",
+                            callback_data="cl_set:profit_smm")],
             [premium_button(
                 text=f"💰 Min Deposit: {money(cfg.get('min_deposit') or DEFAULT_MIN_DEPOSIT)}",
                 callback_data="cl_set:min_deposit")],

@@ -107,6 +107,7 @@ from command_screens import open_screen, OPENING_SERVICE
 import sales_log
 import fampay_settings
 import gateway_settings
+import prime_pay
 import developer_api
 import session_tools
 import clone as clone_system
@@ -8324,7 +8325,8 @@ async def cmd_broadcast(msg: Message):
 # ===== Register External Handlers =====
 start_auto_sweeper = register_recharge_handlers(
     dp=dp, bot=bot, users_col=users_col, txns_col=db["transactions"],
-    crypto_col=crypto_col, settings_col=settings_col, ADMIN_IDS=ADMIN_IDS
+    crypto_col=crypto_col, settings_col=settings_col, ADMIN_IDS=ADMIN_IDS,
+    prime_addresses=_raw_db["prime_pay_addresses"],
 )
 SMM_PUBLIC_LOG = SALES  # Same sales-log channel ID everywhere (env-backed)
 
@@ -8409,7 +8411,8 @@ async def _start_health_server():
     async def _health(_request):
         return web.json_response({"ok": True, "service": "tga-store-bot"})
 
-    app = web.Application()
+    app = web.Application(client_max_size=32 * 1024)
+    prime_pay.register_webhook(app, _raw_db, bot)
     app.router.add_get("/", _health)
     app.router.add_get("/health", _health)
     app.router.add_get("/healthz", _health)

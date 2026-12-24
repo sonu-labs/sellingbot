@@ -1232,6 +1232,8 @@ class ApiClientTests(unittest.TestCase):
         seen = {}
 
         class _Resp:
+            status_code = 200
+
             @staticmethod
             def json():
                 return {"status": "ok", "countries": {}}
@@ -1255,6 +1257,8 @@ class ApiClientTests(unittest.TestCase):
         import requests
 
         class _Resp:
+            status_code = 200
+
             @staticmethod
             def json():
                 return {"status": "error", "message": "Insufficient balance."}

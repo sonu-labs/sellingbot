@@ -401,7 +401,16 @@ Use `/admin` for the consolidated dashboard. Existing specialist commands remain
 2. Choose **Add Nice Panel** to use `https://nicesmmpanel.com/api/v2`, or **Add Other Panel** for another HTTPS API v2 provider.
 3. Enter the provider API key in the bot chat. The key message is deleted after saving; keys are never displayed in panel settings.
 4. Set the panel's rate currency (USD or INR). The provider currency is used only for balance checks and reference; customer prices are the INR rate entered manually for each service.
-5. Add services one at a time from **Manage Telegram / Instagram**: choose the category and provider panel, then enter the provider service ID, display name, an optional description, INR rate per 1,000, and minimum/maximum quantity. The description is shown to users in a blockquote on the purchase page and can hold instructions, warnings, or delivery notes; edit or remove it later with **Edit Description**. Telegram and Instagram are the only customer-facing SMM categories.
+5. Add services one at a time from **Manage Platforms**: choose the category and provider panel, then enter the provider service ID, display name, an optional description, INR rate per 1,000, and minimum/maximum quantity. The description is shown to users in a blockquote on the purchase page and can hold instructions, warnings, or delivery notes; edit or remove it later with **Edit Description**. Telegram, Instagram and YouTube are the only customer-facing SMM platforms.
+
+To sync **cheapestsmmpanels.com**, add it as **Other Panel** with the exact
+HTTPS API endpoint and key shown in your provider dashboard. Set the panel's
+rate currency, then open **Manage Panels → your panel → Sync Telegram /
+Instagram / YouTube**. The storefront groups supported services by the provider's
+category within each platform. New items start at provider cost plus 20%; sync
+updates category, limits and cost while preserving existing selling prices and
+manual services. Only `Default` (link + quantity) services are orderable through
+this importer; special order types need their own input and are skipped.
 
 Provider credentials are saved in the bot database and should be protected with the same care as other production secrets.
 
@@ -576,3 +585,44 @@ verify actual `getServices`, `getCountries`, `getPricesV3` response shapes,
 `getStatus` / `setStatus(status=8)` semantics, cancellation timing and currency
 with a low-cost controlled activation. Unknown price shapes/absent stock fail
 closed rather than charging guessed prices.
+
+### USDT automatic deposits (Prime Pay Static Crypto)
+
+1. Run the main bot as a web service with `PORT` set and expose it over HTTPS.
+   The existing health server serves `POST /webhooks/prime-pay`; an HTTPS
+   reverse proxy may terminate TLS. Use MongoDB Atlas or another replica set
+   or sharded cluster: wallet credits and deposit history require transactions.
+2. In Prime Wallet, create a **Static Crypto** merchant account and link your
+   settlement wallet. Save `https://YOUR-HOST/webhooks/prime-pay` as its webhook.
+3. In the bot's private chat open **Admin → Payment Settings** (or
+   `/paymentsettings`), then set **Prime Pay API Key** (`pws_…`) and **Prime Pay
+   Webhook Secret**. Both are masked and stored server-side in MongoDB; protect
+   database access. `PRIME_PAY_API_KEY` and `PRIME_PAY_WEBHOOK_SECRET` are optional
+   environment fallbacks. Keep the same merchant account when rotating keys:
+   saved user addresses are tied to that account.
+4. Open **Recharge → Crypto & USDT → USDT → BEP20 or Polygon**. The first
+   selection provisions and saves one permanent address per Telegram user.
+   The selected network must be advertised for USDT by Prime Pay before the bot
+   displays payment instructions. Verify both networks on your merchant account
+   and test a small deposit through the public webhook before going live.
+
+The bot only credits signed `deposit.received` events for supported USDT
+networks and known addresses. A unique ledger entry and the wallet update commit
+in the same transaction. Successful credits appear in Deposit History; Telegram
+sends a best-effort success message, never a confirming message. Below-minimum
+transfers wait until the provider releases them. No invoice, TXID entry or
+polling is required. If the webhook misses a credit, **Check Payment** checks the
+user’s latest 100 deposits (at most once per 30 seconds) and uses the same ledger
+as the webhook to avoid duplicate credits. This mode is main-bot only. The USDT switch stops new address access,
+not settlement of transfers sent to previously issued addresses. Legacy Cwallet
+TXID buttons still allow completion of prior deposits. Other payment methods
+are unchanged.
+
+#### Clone SMM catalog preview
+
+Clone buyers can browse the main store's live SMM platforms, categories and
+service descriptions. Clone owners set **SMM Profit** under **Admin → Pricing**;
+the preview applies that percentage over the main-store rate. Clone checkout
+is not enabled: browsing does not debit either wallet or place a provider
+order. A catalog sync in the main bot is reflected in clones without copying
+services or sharing API keys with clone owners.

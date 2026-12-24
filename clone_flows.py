@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import time
 import uuid
@@ -33,6 +34,7 @@ import i18n
 import sales_log
 from clone_core import (
     DEFAULT_MIN_DEPOSIT,
+    ApiError, api_request, validate_api_key,
     DEFAULT_REFERRAL_PERCENT,
     apply_referral,
     credit_balance,
@@ -617,9 +619,10 @@ def register_admin_handlers(app, dp, show_home) -> None:
         await cq.answer()
 
     @dp.callback_query(F.data.startswith("cl_adm:"))
-    async def cb_section(cq: CallbackQuery):
+    async def cb_section(cq: CallbackQuery, state: FSMContext):
         if not app.is_owner(cq.from_user.id):
             return await cq.answer("Only the owner can use this.", show_alert=True)
+        await state.clear()
         parts = cq.data.split(":")
         section = parts[1] if len(parts) > 1 else ""
         cfg = app.settings()
@@ -696,6 +699,7 @@ def register_admin_handlers(app, dp, show_home) -> None:
         "profit_s2": ("📈 Server 2 Profit %",
                       "Send your profit percentage for <b>Server 2 (Good Quality)</b>, for "
                       "example <code>15</code>."),
+        "profit_smm": ("SMM Profit %", "Send a percentage from 0 to 1000. It is added to the main catalog price."),
         "min_deposit": ("💰 Minimum Deposit",
                         "Send the minimum recharge amount in ₹ (for example "
                         "<code>100</code>)."),
@@ -706,7 +710,7 @@ def register_admin_handlers(app, dp, show_home) -> None:
     FIELD_SECTION = {
         "bot_name": "business", "support": "business", "sales_channel": "business",
         "admin_channel": "business", "updates_channel": "business", "api_key": "api",
-        "markup": "pricing", "profit_s1": "pricing", "profit_s2": "pricing",
+        "markup": "pricing", "profit_s1": "pricing", "profit_s2": "pricing", "profit_smm": "pricing",
         "min_deposit": "pricing", "referral_percent": "pricing",
     }
 
@@ -981,9 +985,11 @@ def register_admin_handlers(app, dp, show_home) -> None:
         field = cq.data.split(":", 1)[1]
         if field not in PROMPTS:
             return await cq.answer("Unknown field.", show_alert=True)
+        if field == "api_key" and cq.message.chat.type != "private":
+            return await cq.answer("Set the API key in private chat.", show_alert=True)
         label, hint = PROMPTS[field]
+        await state.set_data({"field": field})
         await state.set_state(states.setting_value)
-        await state.update_data(field=field)
         await app.show(
             cq.message,
             f"<h2>{label}</h2><blockquote>{hint}</blockquote>",
@@ -1006,8 +1012,8 @@ def register_admin_handlers(app, dp, show_home) -> None:
         provider = FIELD_PROVIDER.get(field)
         if not provider:
             return await cq.answer("Unknown payment method.", show_alert=True)
+        await state.set_data({"payment_field": field, "provider": provider})
         await state.set_state(states.setting_value)
-        await state.update_data(payment_field=field, provider=provider)
         title, hint, _secret = FIELD_META[field]
         if field in QR_FIELDS:
             body = ("Send the <b>QR image as a photo</b> — buyers see it on the payment "
@@ -1096,7 +1102,19 @@ def register_admin_handlers(app, dp, show_home) -> None:
                 pass
         try:
             if field == "api_key":
-                set_clone_api_key(app.settings_doc, raw)
+                if message.chat.type != "private":
+                    return await message.answer("Set the API key in private chat.")
+                key = validate_api_key(raw)
+                try:
+                    await asyncio.to_thread(api_request, app.endpoint(), key, "get_balance")
+                except ApiError:
+                    raise ValueError("Could not verify this key with the main store. Check your key and try again. The old key was kept.") from None
+                await asyncio.to_thread(set_clone_api_key, app.settings_doc, key)
+            elif field == "profit_smm":
+                value = float(raw.rstrip("%"))
+                if not math.isfinite(value) or not 0 <= value <= 1000:
+                    raise ValueError("Send a percentage from 0 to 1000.")
+                await asyncio.to_thread(update_clone_settings, app.settings_doc, profit_smm=value)
             elif field == "updates_channel":
                 if not raw or raw == "-":
                     update_clone_settings(app.settings_doc, updates_channel=None)
@@ -1123,6 +1141,8 @@ def register_admin_handlers(app, dp, show_home) -> None:
                     raise ValueError("Value cannot be empty.")
                 update_clone_settings(app.settings_doc, **{field: raw})
         except ValueError as exc:
+            await state.set_data({"field": field})
+            await state.set_state(states.setting_value)
             return await message.answer(
                 f"❌ {ui._esc(str(exc) or 'Invalid value.')}", parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[
