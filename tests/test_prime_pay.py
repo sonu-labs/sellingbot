@@ -95,3 +95,23 @@ class PrimePayWebhookTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await send(received)).status, 200)
                 await asyncio.sleep(0)
                 bot.send_message.assert_awaited_once()
+
+
+class PrimePayManualCheckTests(unittest.TestCase):
+    @patch('prime_pay.settle')
+    @patch('prime_pay.requests.post')
+    def test_only_requested_users_received_usdt_is_settled(self, post, settle):
+        db = MagicMock()
+        paid = dict(user_ref='123', status='received', currency='USDT')
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {'ok': True, 'deposits': [
+            dict(paid, user_ref='456'), dict(paid, status='confirming'),
+            dict(paid, status='below_min'), dict(paid, currency='USDC'), paid]}
+        settle.return_value = ('transaction', 100)
+        self.assertEqual(prime_pay.check_deposits(db, 123, 'pws_test'), ([('transaction', 100)], False))
+        settle.assert_called_once_with(db, paid)
+        self.assertEqual(post.call_args.kwargs['json'], {'user_ref': '123', 'limit': 100})
+        db.prime_pay_addresses.update_one.return_value.modified_count = 0
+        with self.assertRaises(prime_pay.CheckUnavailable):
+            prime_pay.check_deposits(db, 123, 'pws_test')
+        post.assert_called_once()

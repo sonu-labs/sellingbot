@@ -1526,6 +1526,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         address = deposit["address"]
         kb = InlineKeyboardBuilder()
         kb.button(text="Open Deposit Page / QR", url=deposit["deposit_url"])
+        kb.button(text="✅ Check Payment", callback_data="prime_check")
         kb.button(text="Copy Deposit Address", copy_text=CopyTextButton(text=address))
         kb.button(text="⬅️ Change Network", callback_data="recharge_usdt")
         kb.adjust(1)
@@ -1536,10 +1537,36 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"1. In your wallet, choose <b>USDT</b> and <b>{label}</b> only.\n"
             "2. Copy your address or scan the QR for that exact coin and network. "
             "Do not send other coins or use other networks.\n"
-            "3. Your balance is credited automatically after confirmation. No TXID or invoice is needed.\n\n"
+            "3. Your balance is credited automatically after confirmation. No TXID or invoice is needed. If the credit does not arrive, tap Check Payment.\n\n"
             "Below-minimum transfers wait until deposits of the same coin on the same network reach the minimum.",
             parse_mode="HTML", reply_markup=kb.as_markup(),
         )
+
+    @dp.callback_query(F.data == "prime_check")
+    async def prime_check(cq: CallbackQuery):
+        if prime_addresses is None or cq.message.chat.type != "private":
+            return await cq.answer("Payment check unavailable.", show_alert=True)
+        uid = cq.from_user.id
+        key, _ = await asyncio.to_thread(gateway_settings.resolve, "prime_pay_api_key", settings_col)
+        if not key:
+            return await cq.answer("Payment check unavailable. Please contact Support.", show_alert=True)
+        await cq.answer("Checking your deposits…")
+        try:
+            credits, already_received = await asyncio.to_thread(
+                prime_pay.check_deposits, prime_addresses.database, uid, key,
+            )
+        except prime_pay.CheckUnavailable:
+            return await cq.message.answer("Open your USDT deposit address first, or wait 30 seconds between checks.")
+        except Exception:
+            logger.warning("Prime Pay manual payment check failed")
+            return await cq.message.answer("Could not complete the check. Check your Deposit History or try again shortly.")
+        if not credits:
+            return await cq.message.answer("No new deposit found. Your previous deposit is already credited."
+                                           if already_received else "No new deposit found. Try again later.")
+        total = sum(tx["amount"] for tx, _ in credits)
+        await cq.message.answer(f"✅ <b>USDT Deposit Credited</b>\n"
+                                f"Added: ₹{total:,.2f} across {len(credits)} deposit(s).\n"
+                                "See Deposit History for details.", parse_mode="HTML")
 
     @dp.callback_query(F.data.startswith("usdt_network:"))
     async def legacy_usdt_network(cq: CallbackQuery):

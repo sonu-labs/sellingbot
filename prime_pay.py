@@ -1,6 +1,6 @@
 """Prime Pay Static Crypto address provisioning and signed settlement."""
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import hmac
 import json
@@ -122,6 +122,47 @@ def settle(db, data):
                 return None
             raise
 
+
+
+class CheckUnavailable(Exception):
+    """Address missing or per-user manual check cooldown not elapsed."""
+
+
+def check_deposits(db, uid, key):
+    """Check the requesting user's deposits and reuse webhook settlement."""
+    now = datetime.now(timezone.utc)
+    claim = db.prime_pay_addresses.update_one(
+        {'_id': uid, '$or': [{'last_manual_check': {'$exists': False}},
+                              {'last_manual_check': {'$lte': now - timedelta(seconds=30)}}]},
+        {'$set': {'last_manual_check': now}},
+    )
+    if not claim.modified_count:
+        raise CheckUnavailable
+    response = requests.post('https://app.erenlabs.xyz/api/v1/static/deposits',
+                             json={'user_ref': str(uid), 'limit': 100},
+                             headers={'X-API-Key': key}, timeout=8, allow_redirects=False)
+    if response.status_code != 200:
+        raise ValueError('Deposit check declined')
+    body = response.json()
+    if not isinstance(body, dict) or body.get('ok') is not True or not isinstance(body.get('deposits'), list):
+        raise ValueError('Invalid deposit listing')
+    credits = []
+    already_received = False
+    for data in body['deposits'][:100]:
+        if (not isinstance(data, dict) or data.get('user_ref') != str(uid)
+                or data.get('status') != 'received' or data.get('currency') != 'USDT'):
+            continue
+        try:
+            with pymongo.timeout(7):
+                result = settle(db, data)
+        except ValueError:
+            log.warning('Ignored an invalid Prime Pay deposit in manual check')
+            continue
+        if result:
+            credits.append(result)
+        elif db.transactions.find_one({'_id': 'prime_pay:' + data['deposit_id'].lower(), 'user_id': uid}):
+            already_received = True
+    return credits, already_received
 
 def register_webhook(app, db, bot):
     async def notify(tx, balance):

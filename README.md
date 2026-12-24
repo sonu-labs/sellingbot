@@ -611,7 +611,9 @@ networks and known addresses. A unique ledger entry and the wallet update commit
 in the same transaction. Successful credits appear in Deposit History; Telegram
 sends a best-effort success message, never a confirming message. Below-minimum
 transfers wait until the provider releases them. No invoice, TXID entry or
-polling is required for new deposits. The USDT switch stops new address access,
+polling is required. If the webhook misses a credit, **Check Payment** checks the
+user’s latest 100 deposits (at most once per 30 seconds) and uses the same ledger
+as the webhook to avoid duplicate credits. This mode is main-bot only. The USDT switch stops new address access,
 not settlement of transfers sent to previously issued addresses. Legacy Cwallet
 TXID buttons still allow completion of prior deposits. Other payment methods
 are unchanged.
