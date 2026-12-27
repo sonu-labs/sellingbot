@@ -4,6 +4,9 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 
 ## Highlights
 
+- **Clone panel that actually works**: `🔑 API & Stock` opened a `KeyError: 'api_key'` screen and the key prompt refused to save whenever the store call failed, so changing the stock API key never worked. The key is now **saved first, verified second** (with a browser user agent + redirect following), the section renders with a key already saved, and three working buttons — **📦 Check Stock & Balance**, 🔍 **Test Connection** and 🗑 **Remove Key** — show `✅ verified · ₹balance`, the country/number count and when it was scanned
+- **Social Media Services sells for real inside every clone**: the 🚀 button now sits **directly under ✈️ Buy Telegram**, the catalog is no longer “preview only”, and a clone buyer orders, pays from his **clone wallet** and gets status updates from **his own** clone bot. Orders live in `clone_u<owner>_smm_orders`, so the store's SMM shelf stays clean
+- **Two logs for every clone sale**: the clone owner's sales/admin channels get the card first (Premium footer + `• Buy Now •` with **his** handle), then the **main bot** posts the store's copy with one extra line — `🛒 Purchased via Clone Bot` — through the same `clone_sales` queue as number purchases (nothing lost on restart, nothing posted twice)
 - **Every country on one screen**: there is no separate “All Countries” button any more — All-Apps OTP (Server 3) and Server 4 list the complete provider snapshot, **20 countries per page with numbered page buttons (1, 2, 3 …)** exactly like the Server 2 grid, and every country list is sorted **cheapest price first**. Country lists are **snapshot first**: the screen is rendered from the best snapshot already known (fresh, stale, or restored from MongoDB after a restart) and refreshed in the background with a cooldown plus exponential back-off, so provider throttling can never replace the country list with “Route Busy”. The scan itself fires smaller batches (8) with a pause, and tapping a country reuses the snapshot rows instead of a live provider call
 - **One sales log for every server**: Server 1, Server 2, Server 3 (Telegram market and WhatsApp store), All-Apps OTP, Server 4 and SMM all post the *same* card rendered by `sales_log.py` — `✅ New Number Purchase Successful`, one blockquote with a fixed row order (Country → Application → Number → Code → Server → Password → Price → Buyer/User ID/Balance/Profit), masked numbers (`+959…****00`), masked code in the public channel, the owner's Premium tick (`4913490501279154993`) and a `• ✈️ @bot || @updates` footer. The field is always labelled **Code** (never “OTP”), and the public/admin variants differ only by the buyer rows
 - **Binance Pay key + secret in the admin panel**: **Admin → 💳 Payment Settings → 🔑 Binance API Key / 🔐 Binance Secret** (store in MongoDB, masked to the last 4 characters, `panel`/`env` badge, `🗑 Clear Binance Keys`); `auto_pay.get_binance_pay_transactions()` resolves the pair on every call, so a rotated secret signs the next deposit without a redeploy and a missing pair is logged instead of calling out with an empty key
@@ -144,7 +147,9 @@ owner/admin**. The same screen has **▶️ Start · ⏸ Stop · 🚪 Disconnect
 
 * **one user = one clone bot**, and one token can never run twice;
 * the clone keeps its own data — `clone_u<owner>_users`, `clone_u<owner>_orders`,
-  `clone_u<owner>_deposits`, `clone_u<owner>_settings`; the main wallet is never touched;
+  `clone_u<owner>_deposits`, `clone_u<owner>_settings`, and its own SMM shelf
+  `clone_u<owner>_smm_orders` / `clone_u<owner>_smm_settings`; the main wallet is
+  never touched and the store's own `smm_orders` never mixes with a clone's;
 * the only link to the main bot is **HTTP**: the clone buys stock from the public
   Developer API with an API key its owner pastes inside his own panel.
 
@@ -158,6 +163,7 @@ Menus (identical layout to the main bot):
 
 ```
 ✈️ Buy Telegram Account
+🚀 Social Media Services        ← directly under Buy Telegram
 💳 Recharge          | 👤 Account
 🎁 Refer & Earn      | ➕ More
 👨‍💻 Support
@@ -237,7 +243,7 @@ owner keeps  ₹20    profit — nothing else moves
 | Section | What it does |
 | --- | --- |
 | 💼 **Business** | bot name, support username, sales + admin log channels, public updates channel |
-| 🔑 **API & Stock** | the owner's own Developer API key (`TGAS…`, stored masked) — the endpoint is fixed and never shown |
+| 🔑 **API & Stock** | the owner's own Developer API key (`TGAS…`, stored masked) + **📦 Check Stock & Balance**, 🔍 **Test Connection** and 🗑 **Remove Key**; the endpoint is fixed and never shown |
 | 💳 **Payments** | FamPay · Binance Pay · OxaPay · Manual UPI |
 | 🏷 **Pricing** | **Server 1 profit %** and **Server 2 profit %** (separate), minimum deposit, referral %, gift-code creation |
 | ⚙️ **Settings** | maintenance mode, gift codes, test log |
@@ -248,6 +254,28 @@ owner keeps  ₹20    profit — nothing else moves
 bot, a goodwill credit, a refund) and `✂️ Cut Balance` charges it — a cut never
 goes below zero. Both notify the user in **his** language, write the new balance
 to the owner's admin log, and show the owner the exact amount and what is left.
+
+### API & Stock: a key that always saves (`clone_flows.py`)
+
+The section is the owner's only door to stock, so it can never be a dead button:
+
+* **the key is stored first, verified second.** A slow, redirecting or
+  Cloudflare-blocked store call used to abort the save ("could not verify …
+  the old key was kept"), so changing the key never worked. Now the key is
+  written to the owner's settings, then the panel *reports* the result —
+  `✅ verified · 💰 ₹balance` or `⚠️ saved, could not reach the store right now`;
+* the API client sends a browser user agent and follows redirects
+  (`/api/v1` → `/api/v1/`), and an HTTP failure now names the status code
+  instead of hiding it;
+* **📦 Check Stock & Balance** calls `available_countries` + `get_balance` and
+  stores the answer (`api_key_status`, `api_key_balance`, `api_key_stock`), so
+  the screen shows *12 countries · 340 numbers · scanned 2 min ago* without
+  another call;
+* **🔍 Test Connection** re-probes and shows the raw reason in a toast,
+  **🗑 Remove Key** clears the key and every cached result in one tap;
+* the masked value comes from one place (`clone_pay.field_value`) which no longer
+  raises for a non-payment field — a saved key used to crash the whole screen
+  with `KeyError: 'api_key'`, which is why the button looked broken.
 
 ### Payment QR upload (`cl_payf:`)
 
@@ -301,6 +329,35 @@ Every public card carries **only this clone's own handles**:
   next pass if Telegram hiccups — a sale is never posted twice);
 * the owner also gets a **`🆕 New User Started The Bot`** card in his admin log
   for every first-time user, exactly like the main bot.
+
+### 🚀 Social Media Services inside a clone (real purchases)
+
+The catalog is **not a preview** any more — every clone buyer can order:
+
+```
+🚀 Social Media Services → platform → service → quantity → link → ✅ Confirm
+```
+
+* `register_smm_handlers()` now takes a clone *scope*: `orders_col` (the clone's
+  own `smm_orders`), `settings_col`, `order_meta` (`clone_slot`, `clone_owner`,
+  `clone_bot`, `via_clone`), `footer`, `buy_url` and `admin_log_target` /
+  `public_log_target`. The store's own call passes nothing, so the main bot is
+  byte-for-byte unchanged;
+* the buyer's **clone wallet** is charged (`₹ = catalog rate × (1 + SMM profit %)`)
+  exactly like the main shop, a failed order never charges, and canceled orders
+  are refunded into the same wallet;
+* order status is polled by **the clone's own bot** (`clone-smm-<slot>` task), so
+  updates and refunds always arrive from the bot the buyer ordered in — the
+  store's SMM checker is never involved;
+* **logs:** the card goes to the clone owner's **sales channel** and the order
+  details to his **admin channel** (Premium footer + `• Buy Now •` carry the
+  clone's own handle), then the **main bot** posts its own copy to the store's
+  sales log with one extra line — `🛒 Purchased via Clone Bot` — through the same
+  `clone_sales` queue used for number sales (nothing is lost while the store bot
+  restarts and nothing is posted twice);
+* the SMM screens' `💳 Recharge`, `🔙 Back` and `❌ Close` buttons now resolve in a
+  clone too (`recharge` → the clone's recharge screen, `back_main` → clone
+  dashboard, `delete_msg` → close the card).
 
 ### Payments (owner's own accounts)
 

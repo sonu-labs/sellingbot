@@ -34,7 +34,7 @@ import i18n
 import sales_log
 from clone_core import (
     DEFAULT_MIN_DEPOSIT,
-    ApiError, api_request, validate_api_key,
+    ApiError, api_countries, api_request, validate_api_key,
     DEFAULT_REFERRAL_PERCENT,
     apply_referral,
     credit_balance,
@@ -73,6 +73,16 @@ FIELD_PROVIDER = {
     for key, spec in PROVIDERS.items()
     for field in spec["fields"]
 }
+
+
+_TAG_RE = re.compile(r"<[^>]+>")
+
+
+def _plain(text: str) -> str:
+    """Strip HTML for ``callback.answer`` toasts (they carry no custom emoji)."""
+    from html import unescape
+
+    return unescape(_TAG_RE.sub("", str(text or ""))).strip()
 
 
 def dep_user(app, user_id) -> dict:
@@ -131,6 +141,15 @@ def register_recharge_handlers(app, dp, show_home) -> None:
         await app.show(cq.message, ui.recharge_text(cfg, methods, account),
                        ui.recharge_markup(methods))
         await cq.answer()
+
+    @dp.callback_query(F.data == "recharge")
+    async def cb_recharge_alias(cq: CallbackQuery, state: FSMContext):
+        """Shared screens (SMM low-balance card) use ``recharge``.
+
+        The clone's own menu uses ``cl_recharge``, so the plain callback is
+        forwarded to exactly the same screen instead of being a dead button.
+        """
+        await cb_recharge(cq, state)
 
     @dp.message(Command("recharge"))
     async def cmd_recharge(message: Message, state: FSMContext):
@@ -595,6 +614,65 @@ async def _auto_check(app, reference: str, method: str, amount: float, _unused) 
 def register_admin_handlers(app, dp, show_home) -> None:
     states = app.States
 
+    # ---------- stock API probe (shared by the API & Stock screen) ----------
+    async def probe_stock_api(*, fetch_stock: bool = False) -> tuple[bool, str, dict]:
+        """Call the store with the owner's key and remember the answer.
+
+        Returns ``(ok, message, changes)``. Everything is written to the clone
+        settings so the panel can show the last result without calling again.
+        """
+        key = str(app.settings().get("api_key") or "").strip()
+        if not key:
+            return False, "Set your stock API key first.", {}
+        try:
+            payload = await asyncio.to_thread(api_request, app.endpoint(), key,
+                                              "get_balance")
+        except ApiError as exc:
+            reason = reason_short(str(exc))
+            changes = {"api_key_status": reason, "api_key_checked_at": time.time()}
+            await asyncio.to_thread(update_clone_settings, app.settings_doc, **changes)
+            return False, reason, changes
+        balance = payload.get("balance")
+        if balance is None:
+            balance = payload.get("Balance")
+        try:
+            balance = float(balance)
+        except (TypeError, ValueError):
+            balance = None
+        changes: dict = {"api_key_status": "ok", "api_key_checked_at": time.time()}
+        if balance is not None:
+            changes["api_key_balance"] = balance
+        message = ("✅ The key works." if balance is None
+                   else f"✅ The key works — store balance <code>{money(balance)}</code>.")
+        if fetch_stock:
+            try:
+                rows = await asyncio.to_thread(api_countries, app.endpoint(), key, 0.0)
+            except ApiError as exc:
+                changes["api_key_stock"] = {"countries": 0, "numbers": 0,
+                                            "at": time.time(),
+                                            "error": reason_short(str(exc))}
+                await asyncio.to_thread(update_clone_settings, app.settings_doc,
+                                        **changes)
+                return (True, message + " Stock could not be read: "
+                        + reason_short(str(exc)), changes)
+            numbers = 0
+            for row in rows:
+                try:
+                    numbers += int(row.get("qty") or 0)
+                except (TypeError, ValueError):
+                    continue
+            changes["api_key_stock"] = {"countries": len(rows), "numbers": numbers,
+                                        "at": time.time()}
+            message += (f"\n📦 <b>Stock:</b> <code>{len(rows):,}</code> countries · "
+                        f"<code>{numbers:,}</code> numbers.")
+        await asyncio.to_thread(update_clone_settings, app.settings_doc, **changes)
+        return True, message, changes
+
+    async def show_api_section(target) -> None:
+        cfg = app.settings()
+        await app.show(target, ui.admin_section_text("api", cfg, app.stats()),
+                       ui.admin_section_markup("api", cfg))
+
     @dp.message(Command("admin", "panel", "owner"))
     async def cmd_admin(message: Message, state: FSMContext):
         if not app.is_owner(message.from_user.id):
@@ -609,6 +687,44 @@ def register_admin_handlers(app, dp, show_home) -> None:
         stats = app.stats()
         await app.show(target, ui.admin_home_text(cfg, stats, bot_username=app.username),
                        ui.admin_home_markup(cfg), edit=edit)
+
+    async def answer_result(cq: CallbackQuery, message: str, *, alert: bool) -> None:
+        """One short toast per tap — Telegram only keeps the first answer."""
+        toast = " ".join(_plain(message).split())[:190] or "Done."
+        try:
+            await cq.answer(toast, show_alert=alert)
+        except Exception:                     # already answered / too old
+            pass
+
+    @dp.callback_query(F.data == "cl_apitest")
+    async def cb_api_test(cq: CallbackQuery):
+        if not app.is_owner(cq.from_user.id):
+            return await cq.answer("Only the owner can use this.", show_alert=True)
+        await cq.answer("Testing the connection…")
+        ok, message, _changes = await probe_stock_api()
+        await show_api_section(cq.message)
+        await answer_result(cq, message, alert=True)
+
+    @dp.callback_query(F.data == "cl_stock")
+    async def cb_stock(cq: CallbackQuery):
+        if not app.is_owner(cq.from_user.id):
+            return await cq.answer("Only the owner can use this.", show_alert=True)
+        await cq.answer("Reading your stock…")
+        ok, message, _changes = await probe_stock_api(fetch_stock=True)
+        await show_api_section(cq.message)
+        await answer_result(cq, message, alert=not ok)
+
+    @dp.callback_query(F.data == "cl_apiclear")
+    async def cb_api_clear(cq: CallbackQuery):
+        if not app.is_owner(cq.from_user.id):
+            return await cq.answer("Only the owner can use this.", show_alert=True)
+        await asyncio.to_thread(
+            update_clone_settings, app.settings_doc,
+            api_key=None, api_key_status=None, api_key_checked_at=None,
+            api_key_balance=None, api_key_stock=None,
+        )
+        await cq.answer("🗑 API key removed. The shop now shows “Service busy”.")
+        await show_api_section(cq.message)
 
     @dp.callback_query(F.data == "cl_admin")
     async def cb_admin(cq: CallbackQuery, state: FSMContext):
@@ -1100,16 +1216,24 @@ def register_admin_handlers(app, dp, show_home) -> None:
                 await message.delete()
             except Exception:
                 pass
+        api_note = ""
         try:
             if field == "api_key":
                 if message.chat.type != "private":
                     return await message.answer("Set the API key in private chat.")
                 key = validate_api_key(raw)
-                try:
-                    await asyncio.to_thread(api_request, app.endpoint(), key, "get_balance")
-                except ApiError:
-                    raise ValueError("Could not verify this key with the main store. Check your key and try again. The old key was kept.") from None
+                # The key is saved straight away: a slow / blocked store call
+                # must never stop the owner from storing his key.  The check
+                # below only *reports* the result on the panel.
                 await asyncio.to_thread(set_clone_api_key, app.settings_doc, key)
+                ok, probe_message, _changes = await probe_stock_api()
+                api_note = ("\n<blockquote>" + ("📡 " + _plain(probe_message)) + "</blockquote>"
+                            if ok else
+                            "\n<blockquote>⚠️ Saved, but the store could not be reached "
+                            "right now: " + ui._esc(_plain(probe_message)) +
+                            "<br>Your key is stored and will be used on the next "
+                            "purchase — tap <b>Check Stock &amp; Balance</b> to retry."
+                            "</blockquote>")
             elif field == "profit_smm":
                 value = float(raw.rstrip("%"))
                 if not math.isfinite(value) or not 0 <= value <= 1000:
@@ -1151,9 +1275,10 @@ def register_admin_handlers(app, dp, show_home) -> None:
                 ]),
             )
         await message.answer(
-            f"✅ <b>{ui._esc(PROMPTS[field][0])}</b> saved.",
+            f"✅ <b>{ui._esc(PROMPTS[field][0])}</b> saved.{api_note}",
             parse_mode="HTML",
-            reply_markup=ui.admin_home_markup(app.settings()),
+            reply_markup=(ui.admin_section_markup("api", app.settings())
+                          if field == "api_key" else ui.admin_home_markup(app.settings())),
         )
 
     # A single FSM state carries both plain and payment fields; this handler

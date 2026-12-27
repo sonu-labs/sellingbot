@@ -344,13 +344,81 @@ def parse_status_map(data, provider_ids):
     return found
 
 
-def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, public_log_id, *, catalog_only=False, catalog_markup=None):
+def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, public_log_id, *,
+                          catalog_only=False, catalog_markup=None, orders_col=None,
+                          order_meta=None, sale_hook=None, footer=None, buy_url=None,
+                          admin_log_target=None, public_log_target=None,
+                          settings_col=None):
+    """Wire the Social Boost Center into one dispatcher.
+
+    The main bot uses the defaults.  A **clone bot** passes its own pieces so
+    the very same screens sell for real:
+
+    ``orders_col``          the clone's own ``smm_orders`` collection,
+    ``order_meta``          extra fields stamped on every order (clone owner,
+                            slot, bot username),
+    ``sale_hook``           async callback fired after an order is placed, so
+                            the store's own log can announce the clone sale,
+    ``footer`` / ``buy_url``  the clone's Premium footer and its own deep link,
+    ``admin_log_target`` / ``public_log_target``  callables returning the
+                            clone's admin / sales channel (they change at
+                            runtime, so they are resolved on every post).
+    ``admin_log_id`` / ``public_log_id`` may themselves be callables.
+    """
     smm_platforms = db["smm_platforms"]
     smm_services = db["smm_services"]
-    smm_orders = db["smm_orders"]
-    smm_settings = db["smm_settings"]
+    smm_orders = orders_col if orders_col is not None else db["smm_orders"]
+    smm_settings = settings_col if settings_col is not None else db["smm_settings"]
     smm_panels = db["smm_panels"]
     _placing_users = set()
+    if admin_log_target is not None:
+        admin_log_id = admin_log_target
+    if public_log_target is not None:
+        public_log_id = public_log_target
+
+    def _resolve_target(target):
+        """A channel id / @username — or a callable that returns one.
+
+        A clone's channels are editable while it runs, so they are passed as
+        callables and resolved on every post; a getter that raises simply
+        means "no log channel" and never breaks a sale.
+        """
+        value = target
+        if callable(value):
+            try:
+                value = value()
+            except Exception:
+                return None
+        return value or None
+
+    def _log_footer() -> str:
+        if callable(footer):
+            try:
+                return footer()
+            except Exception:
+                return _smm_log_footer()
+        return footer or _smm_log_footer()
+
+    def _order_meta() -> dict:
+        if order_meta is None:
+            return {}
+        try:
+            data = order_meta() if callable(order_meta) else order_meta
+        except Exception:
+            return {}
+        return dict(data or {}) if isinstance(data, dict) else {}
+
+    def _buy_now_url() -> str:
+        """``• Buy Now •`` target — resolved late, so a clone's username
+        (only known after ``get_me``) is always the right one."""
+        if buy_url:
+            try:
+                value = buy_url() if callable(buy_url) else buy_url
+            except Exception:
+                value = ""
+            return str(value or "")
+        username = _smm_bot_username()
+        return f"https://t.me/{username}?start=smm" if username else ""
 
     def platform_slug(name: str) -> str | None:
         compact = re.sub(r"[^a-z]", "", str(name or "").casefold())
@@ -377,7 +445,8 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 result = smm_platforms.insert_one({**fields, "created_at": datetime.utcnow()})
                 existing.append({"_id": result.inserted_id, **fields})
 
-    if not catalog_only:
+    # Only the store seeds the shared catalog: a clone reads it, never writes it.
+    if not catalog_only and orders_col is None:
         ensure_builtin_platforms()
 
     def supported_platforms():
@@ -496,27 +565,36 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
 
     async def log_admin(text: str, raw: str = None):
         """User-side events only. Admin button taps are not logged here."""
+        target = _resolve_target(admin_log_id)
+        if not target:
+            return
         full = text
         if raw:
             full += f"\n\n📡 <b>Raw API</b>\n<pre>{h(raw[:1800])}</pre>"
         try:
-            await bot.send_message(admin_log_id, clip(full), parse_mode="HTML")
+            await bot.send_message(target, clip(full), parse_mode="HTML")
         except Exception:
             try:
-                await bot.send_message(admin_log_id, strip_tags(full)[:4000])
+                await bot.send_message(target, strip_tags(full)[:4000])
             except Exception:
                 pass
 
     async def log_public(text: str, with_order_button=True):
-        if not public_log_enabled():
+        target = _resolve_target(public_log_id)
+        if not target or not public_log_enabled():
             return
         kb = None
         if with_order_button:
-            builder = InlineKeyboardBuilder()
-            builder.button(text="• Buy Now •", url=f"https://t.me/{_smm_bot_username()}?start=smm")
-            kb = builder.as_markup()
+            url = _buy_now_url()
+            # A clone resolves its own deep link late (the username comes from
+            # getMe); until then the store's handle would be the wrong shop, so
+            # the card simply goes out without the button.
+            if url:
+                builder = InlineKeyboardBuilder()
+                builder.button(text="• Buy Now •", url=url)
+                kb = builder.as_markup()
         try:
-            await bot.send_message(public_log_id, text, parse_mode="HTML", reply_markup=kb)
+            await bot.send_message(target, text, parse_mode="HTML", reply_markup=kb)
         except Exception:
             pass
 
@@ -1340,6 +1418,9 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                 "start_count": None,
                 "remains": None,
             }
+            # A clone stamps its own attribution on the order (owner, slot,
+            # bot username) so the store's log can say where the sale came from.
+            order_doc.update(_order_meta())
             try:
                 result = smm_orders.insert_one(order_doc)
             except Exception as exc:
@@ -1387,9 +1468,16 @@ def register_smm_handlers(dp, bot, db, users_col, admin_ids, admin_log_id, publi
                     quantity=qty,
                     price=f"₹{price:.2f}",
                     link_label=public_link_label(platform.get("name")),
-                    footer=_smm_log_footer(),
+                    footer=_log_footer(),
                 )
             )
+            if sale_hook is not None:
+                # The clone already posted to its own channels — this is the
+                # store's copy ("Purchased via Clone Bot").
+                try:
+                    await sale_hook(order_doc)
+                except Exception as exc:
+                    logger.error("SMM sale hook failed: %s", exc)
         finally:
             _placing_users.discard(uid)
 

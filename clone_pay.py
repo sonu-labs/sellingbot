@@ -220,13 +220,21 @@ def raw_field(cfg: dict, field: str) -> str:
     return ""
 
 
+# Settings outside ``FIELD_META`` that must still be masked in a panel screen
+# (the clone's own stock API key lives in ``clone_pay``-free code, but every
+# screen reads it through :func:`field_value`).
+EXTRA_SECRET_FIELDS = {"api_key", "api_base"}
+
+
 def field_value(cfg: dict, field: str) -> str:
     if field in QR_FIELDS:
         return "QR image set ✅" if raw_field(cfg, field) else "Not set ❌"
     value = (cfg or {}).get(field)
     if value is None or value == "":
         return "Not set"
-    if FIELD_META[field][2]:
+    meta = FIELD_META.get(field)
+    secret = bool(meta[2]) if meta else field in EXTRA_SECRET_FIELDS
+    if secret:
         try:
             import developer_api
             return developer_api.mask_key(str(value))

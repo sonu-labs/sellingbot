@@ -16,6 +16,10 @@ Rules
   ``/admin`` → 🔑 API & Stock · 🏷 Pricing;
 * the owner sets his **own** payment accounts (FamPay, UPI gateway, Binance
   Pay, OxaPay, manual UPI) with a built-in guide;
+* 🚀 **Social Media Services** sits directly under ✈️ Buy Telegram and really
+  sells: the buyer pays from the clone wallet, the clone's own bot polls the
+  order, and the store's own log gets a copy that ends with
+  **“Purchased via Clone Bot”**;
 * the main bot's admin panel lists every clone with live users / orders / sales
   and can start, restart, stop or delete it;
 * a worker restart messages every clone owner ``✅ Bot Restarted Successfully``

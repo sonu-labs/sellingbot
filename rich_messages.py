@@ -671,7 +671,10 @@ def premium_button(
         "text": convert_currency(raw_text, currency),
     }
 
-    custom_id = custom_emoji_id or icon_custom_emoji_id or button.icon_custom_emoji_id
+    # ``getattr`` keeps this working on an aiogram build that predates
+    # Bot API icon buttons (a plain button then has no such field).
+    custom_id = (custom_emoji_id or icon_custom_emoji_id
+                 or getattr(button, "icon_custom_emoji_id", None))
 
     # Explicit overrides requested by owner
     if not custom_id:
