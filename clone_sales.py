@@ -33,6 +33,9 @@ SYNC_INTERVAL = 15              # seconds between two scans of unsent sales
 BATCH = 20                      # how many cards one pass may post
 
 STATUS_PURCHASED = "purchased"
+STATUS_PLACED = "placed"          # SMM order accepted by the provider
+TYPE_NUMBER = "clone_sale"
+TYPE_SMM = "clone_smm_sale"
 
 
 def _now() -> datetime:
@@ -60,7 +63,7 @@ def record(db, *, owner_id, slot, bot_username, buyer_id, buyer_name="", country
         sale_id = _sale_id(slot, buyer_id)
         doc = {
             "_id": sale_id,
-            "type": "clone_sale",
+            "type": TYPE_NUMBER,
             "source": "clone",
             "owner_id": int(owner_id) if owner_id is not None else None,
             "slot": int(slot),
@@ -90,6 +93,45 @@ def record(db, *, owner_id, slot, bot_username, buyer_id, buyer_name="", country
         return sale_id
     except Exception as exc:                      # never break a real sale
         logger.error("clone sale log failed: %r", exc)
+        return None
+
+
+def record_smm(db, *, owner_id, slot, bot_username, buyer_id, buyer_name="",
+               platform="", platform_emoji="", service="", quantity=0, price=0.0,
+               link_label="", order_id=None) -> str | None:
+    """Store one **SMM** sale of a clone for the store's own log.
+
+    Exactly like :func:`record` (the clone never calls the main bot), the card
+    only says ``Purchased via Clone Bot`` — the clone's handle stays private.
+    """
+    try:
+        sale_id = _sale_id(slot, buyer_id) + "-smm"
+        doc = {
+            "_id": sale_id,
+            "type": TYPE_SMM,
+            "source": "clone",
+            "owner_id": int(owner_id) if owner_id is not None else None,
+            "slot": int(slot),
+            "bot_username": str(bot_username or ""),
+            "buyer_id": int(buyer_id),
+            "buyer_name": str(buyer_name or ""),
+            "platform": str(platform or ""),
+            "platform_emoji": str(platform_emoji or ""),
+            "service": str(service or ""),
+            "quantity": int(quantity or 0),
+            "price": round(float(price or 0), 2),
+            "price_inr": round(float(price or 0), 2),
+            "link_label": str(link_label or ""),
+            "smm_order_id": order_id,
+            "status": STATUS_PLACED,
+            "created_at": _now(),
+            "sales_sent": False,
+            "sales_sent_at": None,
+        }
+        _collection(db).insert_one(doc)
+        return sale_id
+    except Exception as exc:                      # never break a real sale
+        logger.error("clone SMM sale log failed: %r", exc)
         return None
 
 
@@ -182,6 +224,26 @@ def sales_card(doc) -> str:
     )
 
 
+def smm_sales_card(doc) -> str:
+    """The store's SMM card for a clone sale — same style, plus the clone line."""
+    return sales_log.smm_card(
+        platform=doc.get("platform") or "",
+        service=doc.get("service") or "",
+        quantity=doc.get("quantity"),
+        price=_price_text(doc),
+        link_label=doc.get("link_label") or None,
+        footer=sales_log.log_footer(),
+        via_clone=CLONE_LINE,
+    )
+
+
+def card_for(doc) -> str:
+    """Pick the right card for one queued clone sale."""
+    if str(doc.get("type") or "") == TYPE_SMM:
+        return smm_sales_card(doc)
+    return sales_card(doc)
+
+
 def sales_markup():
     """``• Buy Now •`` → the main bot, exactly like a normal store sale."""
     from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
@@ -205,7 +267,7 @@ async def publish(bot, db, sales_chat, *, limit: int = BATCH) -> int:
         try:
             await bot.send_message(
                 sales_chat,
-                sales_card(doc),
+                card_for(doc),
                 parse_mode="HTML",
                 reply_markup=sales_markup(),
             )
@@ -232,14 +294,21 @@ async def sync_loop(bot, db, sales_chat, *, interval: int = SYNC_INTERVAL) -> No
 __all__ = [
     "CLONE_LINE",
     "COLLECTION",
+    "STATUS_PLACED",
+    "STATUS_PURCHASED",
+    "TYPE_NUMBER",
+    "TYPE_SMM",
     "attach_code",
+    "card_for",
     "claim",
     "pending",
     "publish",
     "record",
+    "record_smm",
     "release",
     "sales_card",
     "sales_for_owner",
     "sales_markup",
+    "smm_sales_card",
     "sync_loop",
 ]

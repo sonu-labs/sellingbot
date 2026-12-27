@@ -34,7 +34,6 @@ SELLING_MARKUP = 1.2            # website formula: provider USD × 1.2 × ₹100
 DEFAULT_MARKUP = 10.0
 DEFAULT_MIN_DEPOSIT = 50.0
 DEFAULT_REFERRAL_PERCENT = 2.0
-RESTART_TEXT = "✅ Bot Restarted Successfully"
 
 TOKEN_RE = re.compile(r"^\d{5,12}:[A-Za-z0-9_-]{30,}$")
 
@@ -538,6 +537,10 @@ def owner_collections(db, owner_id) -> dict:
         "orders": db[prefix + "orders"],
         "deposits": db[prefix + "deposits"],
         "settings": db[prefix + "settings"],
+        # SMM orders / settings of this clone: the clone's own checker polls
+        # them and the main store's SMM screens never mix them with store data.
+        "smm_orders": db[prefix + "smm_orders"],
+        "smm_settings": db[prefix + "smm_settings"],
     }
 
 
@@ -551,6 +554,8 @@ def clone_collections(db, n: int, owner_id=None) -> dict:
         "orders": db[prefix + "orders"],
         "deposits": db[prefix + "deposits"],
         "settings": db[prefix + "settings"],
+        "smm_orders": db[prefix + "smm_orders"],
+        "smm_settings": db[prefix + "smm_settings"],
     }
 
 
@@ -590,7 +595,8 @@ def migrate_slot_data(db, settings_col, n) -> bool:
 def clone_stats(db, n: int, owner_id=None) -> dict:
     """Live totals for one clone: users, orders, sales, recharges, codes."""
     stats = {"users": 0, "orders": 0, "sales": 0.0, "deposits": 0.0, "codes": 0,
-             "pending_deposits": 0, "balances": 0.0}
+             "pending_deposits": 0, "balances": 0.0, "smm_orders": 0,
+             "smm_sales": 0.0}
     if db is None or n is None:
         return stats
     try:
@@ -610,6 +616,16 @@ def clone_stats(db, n: int, owner_id=None) -> dict:
                 pass
             if doc.get("code"):
                 stats["codes"] += 1
+        # Social Media Services sold by this clone (its own shelf).
+        try:
+            for doc in cols["smm_orders"].find({}):
+                stats["smm_orders"] += 1
+                try:
+                    stats["smm_sales"] += float(doc.get("price") or 0)
+                except (TypeError, ValueError):
+                    pass
+        except Exception:
+            pass
         for doc in cols["deposits"].find({}):
             status = str(doc.get("status") or "")
             if status == "approved":
@@ -624,6 +640,7 @@ def clone_stats(db, n: int, owner_id=None) -> dict:
     stats["sales"] = round(stats["sales"], 2)
     stats["deposits"] = round(stats["deposits"], 2)
     stats["balances"] = round(stats["balances"], 2)
+    stats["smm_sales"] = round(stats["smm_sales"], 2)
     return stats
 
 
@@ -646,7 +663,6 @@ CLONE_DEFAULTS = {
     "min_deposit": DEFAULT_MIN_DEPOSIT,
     "referral_percent": DEFAULT_REFERRAL_PERCENT,
     "maintenance": False,
-    "started_once": False,
     # payments — every provider is per clone (the owner's own account)
     "fampay_key": None,
     "fampay_upi": None,
@@ -860,6 +876,18 @@ class ApiError(Exception):
     """Raised when the store API answers with ``status: error``."""
 
 
+# Some deployments sit behind Cloudflare / a bare ``requests`` user agent gets
+# blocked or answered with a redirect (``/api/v1`` → ``/api/v1/``), which used to
+# look like "the key is wrong" in the owner panel. A normal browser-looking UA
+# plus redirect following keeps the API call working in every case.
+API_HEADERS = {
+    "User-Agent": ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                   "(KHTML, like Gecko) Chrome/124.0 Safari/537.36 TGAStore"),
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
+
 def api_request(base: str, key: str, action: str, **params) -> dict:
     """Call ``<base>?action=…&apiKey=…`` and return the JSON body."""
     import requests
@@ -869,13 +897,17 @@ def api_request(base: str, key: str, action: str, **params) -> dict:
     query = {"action": action, "apiKey": key}
     query.update({k: v for k, v in params.items() if v not in (None, "")})
     try:
-        response = requests.get(base, params=query, timeout=API_TIMEOUT, allow_redirects=False)
+        response = requests.get(base, params=query, timeout=API_TIMEOUT,
+                                headers=API_HEADERS, allow_redirects=True)
         if not 200 <= response.status_code < 300:
-            raise ApiError("The stock API rejected the request.")
+            raise ApiError(f"The stock API rejected the request (HTTP "
+                           f"{response.status_code}).")
         payload = response.json()
+    except ApiError:
+        raise
     except ValueError as exc:
         raise ApiError(f"The API answered with invalid data: {exc}") from exc
-    except requests.RequestException as exc:
+    except requests.RequestException:
         raise ApiError("Could not reach the stock API.") from None
     if not isinstance(payload, dict):
         raise ApiError("The API answered with invalid data.")

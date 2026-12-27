@@ -7,6 +7,7 @@ language/currency preferences (``i18n``), and the same sectioned admin panel.
 User side::
 
     ✈️ Buy Telegram Account
+    🚀 Social Media Services      (directly under Buy Telegram, real orders)
     💳 Recharge      | 👤 Account
     🎁 Refer & Earn  | ➕ More
     👨‍💻 Support
@@ -92,9 +93,10 @@ def user_name(user: dict | None, fallback: str = "there") -> str:
 def main_menu_markup(user: dict | None = None) -> InlineKeyboardMarkup:
     user = user or {}
     rows = [
-        [premium_button(text="🚀 Social Media Services", callback_data="smm_open")],
         [premium_button(text=f"✈️ {label(user, 'buy_tg')}", callback_data="cl_buy",
                         icon_custom_emoji_id=TELEGRAM_EMOJI_ID)],
+        # Social Media Services sits directly under Buy Telegram (owner request).
+        [premium_button(text="🚀 Social Media Services", callback_data="smm_open")],
         [
             premium_button(text=f"💳 {label(user, 'recharge')}", callback_data="cl_recharge",
                            icon_custom_emoji_id=UPI_EMOJI_ID),
@@ -733,11 +735,14 @@ def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
             "</blockquote>"
             "<blockquote>"
             f"🔑 <b>API key:</b> <code>{_esc(masked)}</code><br>"
-            "🔗 <b>Connection:</b> <code>secured default</code>"
+            f"🔗 <b>Connection:</b> <code>secured default</code><br>"
+            f"📡 <b>Status:</b> {api_status_line(cfg)}"
             "</blockquote>"
+            f"<blockquote>{stock_summary(cfg)}</blockquote>"
             "<blockquote>The connection is fixed and secured by the store — nothing to "
             "set here and nothing to share.</blockquote>"
-            "<p>👇 <i>Without a key the shop shows “Service busy”.</i></p>"
+            "<p>👇 <i>Tap <b>Check Stock &amp; Balance</b> to test the key against the "
+            "store right now.</i></p>"
         )
     if section == "payments":
         lines = []
@@ -805,11 +810,78 @@ def admin_section_text(section: str, cfg: dict, stats: dict | None = None,
             f"💰 <b>Sales:</b> <code>{money(stats.get('sales'))}</code><br>"
             f"💳 <b>Recharges:</b> <code>{money(stats.get('deposits'))}</code><br>"
             f"⏳ <b>Pending deposits:</b> <code>{stats.get('pending_deposits', 0):,}</code><br>"
-            f"🔑 <b>Codes delivered:</b> <code>{stats.get('codes', 0):,}</code>"
+            f"🔑 <b>Codes delivered:</b> <code>{stats.get('codes', 0):,}</code><br>"
+            f"🚀 <b>SMM orders:</b> <code>{stats.get('smm_orders', 0):,}</code> · "
+            f"<code>{money(stats.get('smm_sales'))}</code>"
             "</blockquote>"
             "<p>👇 <i>Live numbers from your own database.</i></p>"
         )
     return "<h2>Admin</h2>"
+
+
+def _ago(value) -> str:
+    """``2 min ago`` for a stored check timestamp (datetime or epoch float)."""
+    moment = value
+    if moment in (None, ""):
+        return "never"
+    try:
+        if hasattr(moment, "timestamp") and not isinstance(moment, (int, float)):
+            stamp = float(moment.timestamp())
+        else:
+            stamp = float(moment)
+    except (TypeError, ValueError):
+        return "never"
+    import time as _time
+
+    delta = max(0.0, _time.time() - stamp)
+    if delta < 60:
+        return "just now"
+    if delta < 3600:
+        return f"{int(delta // 60)} min ago"
+    if delta < 86400:
+        return f"{int(delta // 3600)} h ago"
+    return f"{int(delta // 86400)} d ago"
+
+
+def api_status_line(cfg: dict) -> str:
+    """Verified / failed / not checked — from the stored stock-API probe."""
+    if not str(cfg.get("api_key") or "").strip():
+        return "⚪ <code>no key yet</code>"
+    status = str(cfg.get("api_key_status") or "").strip()
+    checked = _ago(cfg.get("api_key_checked_at"))
+    if status == "ok":
+        balance = cfg.get("api_key_balance")
+        money_bit = ""
+        try:
+            if balance is not None:
+                money_bit = f" · 💰 <code>{money(float(balance))}</code>"
+        except (TypeError, ValueError):
+            money_bit = ""
+        return f"✅ <code>verified</code>{money_bit} · 🕒 <code>{_esc(checked)}</code>"
+    if status:
+        return (f"⚠️ <code>{_esc(_short(status, 60))}</code> · "
+                f"🕒 <code>{_esc(checked)}</code>")
+    return "🟡 <code>saved · not checked yet</code>"
+
+
+def stock_summary(cfg: dict) -> str:
+    """Compact sentence about the last stock scan the owner (or bot) ran."""
+    info = cfg.get("api_key_stock") or {}
+    if not isinstance(info, dict) or not info:
+        return ("📦 <b>Stock:</b> <code>not scanned</code><br>"
+                "Tap <b>Check Stock &amp; Balance</b> to load your live shelf.")
+    countries = info.get("countries") or 0
+    numbers = info.get("numbers") or 0
+    try:
+        countries = int(countries)
+        numbers = int(numbers)
+    except (TypeError, ValueError):
+        countries, numbers = 0, 0
+    return (
+        f"📦 <b>Stock:</b> <code>{countries:,}</code> countries · "
+        f"<code>{numbers:,}</code> numbers<br>"
+        f"🕒 <b>Scanned:</b> <code>{_esc(_ago(info.get('at')))}</code>"
+    )
 
 
 def provider_status(cfg: dict, provider: str) -> str:
@@ -839,6 +911,9 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
         rows = [
             [premium_button(text="🔑 Set / Replace API Key", callback_data="cl_set:api_key",
                             icon_custom_emoji_id=API_DOCS_EMOJI_ID)],
+            [premium_button(text="📦 Check Stock & Balance", callback_data="cl_stock")],
+            [premium_button(text="🔍 Test Connection", callback_data="cl_apitest"),
+             premium_button(text="🗑 Remove Key", callback_data="cl_apiclear")],
         ]
     elif section == "payments":
         rows = []
@@ -869,6 +944,11 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
         rows = [
             [premium_button(text="➕ Add Balance", callback_data="cl_addbal")],
             [premium_button(text="✂️ Cut Balance", callback_data="cl_cutbal")],
+        ]
+    elif section == "stats":
+        rows = [
+            [premium_button(text="🚀 SMM Orders · History",
+                            callback_data="cl_smm_all:0")],
         ]
     elif section == "settings":
         rows = [

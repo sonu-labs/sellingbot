@@ -16,10 +16,12 @@ Rules
   ``/admin`` → 🔑 API & Stock · 🏷 Pricing;
 * the owner sets his **own** payment accounts (FamPay, UPI gateway, Binance
   Pay, OxaPay, manual UPI) with a built-in guide;
+* 🚀 **Social Media Services** sits directly under ✈️ Buy Telegram and really
+  sells: the buyer pays from the clone wallet, the clone's own bot polls the
+  order, and the store's own log gets a copy that ends with
+  **“Purchased via Clone Bot”**;
 * the main bot's admin panel lists every clone with live users / orders / sales
-  and can start, restart, stop or delete it;
-* a worker restart messages every clone owner ``✅ Bot Restarted Successfully``
-  (never on the very first start).
+  and can start, restart, stop or delete it.
 """
 
 from __future__ import annotations
@@ -52,7 +54,6 @@ from clone_core import (  # noqa: F401  (re-exported for bot.py / tests / harnes
     LAST_ERROR,
     MAX_SLOTS,
     REGISTRY,
-    RESTART_TEXT,
     SETTINGS_ID,
     TASKS,
     ApiError,
@@ -998,7 +999,7 @@ def register_user_handlers(dp, *, bot, settings_col, db, admin_ids=()) -> None:
 
 
 __all__ = [
-    "CloneApp", "REGISTRY", "TASKS", "LAST_ERROR", "RESTART_TEXT",
+    "CloneApp", "REGISTRY", "TASKS", "LAST_ERROR",
     "ApiError", "api_base", "api_buy", "api_code", "api_countries", "api_price_inr",
     "api_request",
     "all_slots", "assign_slot", "clone_collections", "clone_settings", "clone_stats",

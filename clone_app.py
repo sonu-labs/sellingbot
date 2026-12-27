@@ -41,7 +41,6 @@ from clone_core import (
     effective_profit,
     LAST_ERROR,
     REGISTRY,
-    RESTART_TEXT,
     TASKS,
     api_base,
     api_buy,
@@ -61,7 +60,6 @@ from clone_core import (
     reason_short,
     register_referral,
     transfer_balance,
-    update_clone_settings,
     ApiError,
 )
 import clone_ui as ui
@@ -125,6 +123,10 @@ class CloneApp:
         self.orders = self.cols["orders"]
         self.deposits = self.cols["deposits"]
         self.settings_doc = self.cols["settings"]
+        # SMM orders belong to this clone: its own status checker (running on
+        # its own bot token) polls exactly this collection.
+        self.smm_orders = self.cols["smm_orders"]
+        self.smm_settings = self.cols["smm_settings"]
         # RichBot: same Rich-Message rendering + premium emoji as the main bot.
         self.bot = RichBot(token=token, default=DefaultBotProperties(parse_mode="HTML"))
         self.dp = Dispatcher(storage=MemoryStorage())
@@ -134,6 +136,8 @@ class CloneApp:
         self._stopping = False
         self._alert_at = 0.0
         self._sweeper: asyncio.Task | None = None
+        self.smm_background = None          # SMM order checker (own bot token)
+        self._smm_task: asyncio.Task | None = None
         self.register()
 
     # ===================== helpers =====================
@@ -274,6 +278,56 @@ class CloneApp:
     def sales_markup(self):
         """``• Buy Now •`` for this clone's own sales-log posts."""
         return ui.sales_log_markup(self.username)
+
+    # ---------- Social Media Services ----------
+    def buy_now_url(self) -> str:
+        """The clone's **own** deep link for the SMM ``• Buy Now •`` button."""
+        return ui.bot_link(self.username, "smm")
+
+    def smm_order_meta(self) -> dict:
+        """Attribution stamped on every SMM order this clone places."""
+        return {
+            "clone_slot": self.slot,
+            "clone_owner": self.owner_id,
+            "clone_bot": self.username or "",
+            "via_clone": True,
+        }
+
+    async def log_smm_sale(self, order_doc: dict) -> None:
+        """Queue the store's copy of a clone SMM sale.
+
+        The clone has already posted the card to **its own** log channels; this
+        writes one small row so the **main bot** posts the same card to the
+        store's sales log with the ``Purchased via Clone Bot`` line.
+        """
+        if not order_doc:
+            return
+        try:
+            from smm import public_link_label
+            link_label = public_link_label(order_doc.get("platform_name") or "")
+        except Exception:                              # pragma: no cover
+            link_label = ""
+        sale_id = clone_sales.record_smm(
+            self.db,
+            owner_id=self.owner_id,
+            slot=self.slot,
+            bot_username=self.username,
+            buyer_id=order_doc.get("user_id"),
+            platform=order_doc.get("platform_name") or "",
+            platform_emoji=order_doc.get("platform_emoji") or "",
+            service=order_doc.get("service_name") or "",
+            quantity=order_doc.get("quantity") or 0,
+            price=order_doc.get("price") or 0.0,
+            link_label=link_label,
+            order_id=str(order_doc.get("_id") or ""),
+        )
+        if not sale_id or not order_doc.get("_id"):
+            return
+        try:
+            self.smm_orders.update_one({"_id": order_doc["_id"]},
+                                       {"$set": {"sales_id": sale_id}})
+        except Exception as exc:                       # pragma: no cover
+            logger.error("clone %s SMM sale link failed: %r", self.slot, exc)
 
     async def log_sales(self, text: str, channels: tuple = ("sales_channel",),
                         markup=None) -> bool:
@@ -602,6 +656,9 @@ class CloneApp:
                                      text=ui._t(account, "btn_deposits"),
                                      callback_data="cl_deposits")],
                                 [ui.premium_button(
+                                    text="🚀 Social Media Orders",
+                                    callback_data="smm_history")],
+                                [ui.premium_button(
                                     text=f"⬅️ {ui.label(account, 'back')}",
                                     callback_data="cl_more")],
                             ]))
@@ -686,10 +743,37 @@ class CloneApp:
         from clone_flows import register_admin_handlers, register_recharge_handlers
         register_recharge_handlers(self, dp, show_home)
         register_admin_handlers(self, dp, show_home)
+        # ---------- Social Media Services (real purchases, own order shelf) ----------
+        @dp.callback_query(F.data == "delete_msg")
+        async def cb_delete_message(cq: CallbackQuery):
+            """The SMM screens offer a ❌ Close button — close the card."""
+            try:
+                await cq.message.delete()
+            except Exception:
+                pass
+            await cq.answer()
+
+        @dp.callback_query(F.data == "back_main")
+        async def cb_back_main(cq: CallbackQuery):
+            await show_home(cq.message, cq.from_user)
+            await cq.answer()
+
         from smm import register_smm_handlers
-        register_smm_handlers(dp, self.bot, self.db, self.users, [], None, None,
-                              catalog_only=True,
-                              catalog_markup=lambda: float(self.settings().get("profit_smm") or 0))
+        smm_checker, _smm_menu = register_smm_handlers(
+            dp, self.bot, self.db, self.users, [], None, None,
+            catalog_only=False,
+            catalog_markup=lambda: float(self.settings().get("profit_smm") or 0),
+            orders_col=self.smm_orders,
+            settings_col=self.smm_settings,
+            order_meta=self.smm_order_meta,
+            sale_hook=self.log_smm_sale,
+            footer=self.card_footer,
+            buy_url=self.buy_now_url,
+            admin_log_target=lambda: (self.settings().get("admin_channel")
+                                      or self.owner_id),
+            public_log_target=lambda: self.settings().get("sales_channel"),
+        )
+        self.smm_background = smm_checker
 
     # ===================== history helper =====================
     def history_text(self, user_id: int, account: dict | None = None) -> str:
@@ -697,9 +781,16 @@ class CloneApp:
             self.users.find_one({"_id": user_id}) or {"_id": user_id})
         orders = list(self.orders.find({"user_id": user_id}))
         deposits = list(self.deposits.find({"user_id": user_id}))
+        smm = list(self.smm_orders.find({"user_id": user_id}))
         approved = [d for d in deposits if str(d.get("status")) == "approved"]
         spent = sum(float(o.get("price") or 0) for o in orders)
+        smm_spent = sum(float(o.get("price") or 0) for o in smm)
         added = sum(float(d.get("amount") or 0) for d in approved)
+        smm_line = (
+            f"<br>🚀 <b>SMM orders:</b> <code>{len(smm)}</code> · "
+            f"💸 <b>Spent:</b> <code>{ui.display_money(account, smm_spent)}</code>"
+            if smm else ""
+        )
         return (
             f"<h2>{ui._t(account, 'history_title')}</h2>"
             "<blockquote>"
@@ -709,6 +800,7 @@ class CloneApp:
             f"{ui._t(account, 'lbl_recharges')} <code>{len(approved)}</code> · "
             f"{ui._t(account, 'lbl_added')} "
             f"<code>{ui.display_money(account, added)}</code>"
+            f"{smm_line}"
             "</blockquote>"
             f"<p>👇 <i>{ui._t(account, 'history_open')}</i></p>"
         )
@@ -1253,6 +1345,14 @@ class CloneApp:
         LAST_ERROR.pop(self.slot, None)
         logger.info("clone %s started (owner %s, @%s)",
                     self.slot, self.owner_id, self.username)
+        # SMM orders of this clone are polled by this clone's own bot, so a
+        # buyer's status update always arrives from the bot he ordered in.
+        if self.smm_background is not None and self._smm_task is None:
+            try:
+                self._smm_task = asyncio.create_task(
+                    self.smm_background(), name=f"clone-smm-{self.slot}")
+            except Exception as exc:            # pragma: no cover
+                logger.error("clone %s SMM checker failed to start: %r", self.slot, exc)
         try:
             await self.dp.start_polling(
                 self.bot,
@@ -1268,26 +1368,16 @@ class CloneApp:
         finally:
             REGISTRY.pop(self.slot, None)
 
-    async def _notify_restart(self) -> None:
-        """Short “Bot Restarted Successfully” to the owner after a restart.
-
-        The very first start of a fresh clone stays silent — the main bot has
-        just told the owner that his clone is ready.
-        """
-        try:
-            first = not bool(self.settings().get("started_once"))
-            if first:
-                update_clone_settings(self.settings_doc, started_once=True)
-                return
-            if not self.owner_id:
-                return
-            await self.bot.send_message(self.owner_id, RESTART_TEXT)
-        except Exception as exc:
-            logger.warning("clone %s restart notice failed: %r", self.slot, exc)
-
     async def stop(self) -> None:
         self._stopping = True
         REGISTRY.pop(self.slot, None)
+        task, self._smm_task = self._smm_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            try:
+                await task
+            except BaseException:
+                pass
         try:
             await self.dp.stop_polling()
         except Exception:

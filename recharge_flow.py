@@ -55,6 +55,9 @@ MIN_USDT = 0.1
 MIN_INR_DEPOSIT = 10
 UPI_INVOICE_EXPIRY_MIN = 60
 AUTO_SWEEP_INTERVAL_SEC = 60
+# Static-crypto background check: how often, and how many addresses per pass.
+PRIME_POLL_INTERVAL_SEC = 240
+PRIME_POLL_BATCH = 20
 HISTORY_LIMIT = 10
 
 # Fixed QR supplied by the owner. This PNG snapshot is embedded so Telegram
@@ -117,7 +120,7 @@ class RechargeState(StatesGroup):
 
 GATEWAY_PROMPTS = {
     "prime_pay_api_key": ("Prime Pay API Key", "Send the Static Crypto key starting with <code>pws_</code>."),
-    "prime_pay_webhook_secret": ("Prime Pay Webhook Secret", "Send the signing secret from your Static Crypto account. Register <code>https://YOUR-HOST/webhooks/prime-pay</code> in Prime Wallet."),
+    "prime_pay_webhook_secret": ("Prime Pay Webhook Secret", "Send the signing secret from your Static Crypto account. Register <code>{hook}</code> in Prime Wallet."),
     "upi_api_key": (
         "🔑 <b>UPI API Key</b>",
         "Send the UPI payment-link gateway API key (the <code>api_key</code> value).",
@@ -1470,21 +1473,59 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
     address_locks = [asyncio.Lock() for _ in range(64)]
 
     def prime_credentials(uid):
+        """The Prime Pay key for this user, or ``None`` when USDT is not offered.
+
+        Only the pieces needed to **show an address and verify a deposit** are
+        required.  The webhook secret is optional: without it a deposit is
+        credited by ✅ Check Payment and the background poll instead of a push.
+        (The old check also demanded ``PORT`` and a webhook secret, so a bot
+        running as a worker — or an owner who never created a webhook — saw
+        “USDT deposits are currently unavailable” on a perfectly valid key.)
+        """
         settings = get_settings(settings_col)
-        if (prime_addresses is None or not (os.getenv("PORT") or "").isdigit()
-                or not settings.get("crypto_enabled", True) or not settings.get("usdt_enabled", True)):
+        if (prime_addresses is None
+                or not settings.get("crypto_enabled", True)
+                or not settings.get("usdt_enabled", True)):
             return None
         user = users_col.find_one({"_id": uid}) or {}
         if not user.get("recharge_terms_accepted"):
             return None
         key, _ = gateway_settings.resolve("prime_pay_api_key", settings_col)
+        return key or None
+
+    def prime_blockers(uid) -> list:
+        """Owner-facing list of what is still missing for static-crypto USDT."""
+        reasons = []
+        if prime_addresses is None:
+            reasons.append("address collection not wired")
+        settings = get_settings(settings_col)
+        if not settings.get("crypto_enabled", True):
+            reasons.append("Crypto menu OFF in Payment Settings")
+        if not settings.get("usdt_enabled", True):
+            reasons.append("USDT auto OFF in Payment Settings")
+        key, _ = gateway_settings.resolve("prime_pay_api_key", settings_col)
+        if not key:
+            reasons.append("Prime Pay API key not set")
+        user = users_col.find_one({"_id": uid}) or {}
+        if not user.get("recharge_terms_accepted"):
+            reasons.append("recharge terms not accepted by this user yet")
+        return reasons
+
+    def prime_auto_credit() -> bool:
+        """True when the wallet can push deposits to us (webhook secret saved)."""
         secret, _ = gateway_settings.resolve("prime_pay_webhook_secret", settings_col)
-        return key if key and secret else None
+        return bool(secret)
 
     @dp.callback_query(F.data == "recharge_usdt")
     async def recharge_usdt(cq: CallbackQuery, state: FSMContext):
         if cq.message.chat.type != "private" or not await asyncio.to_thread(prime_credentials, cq.from_user.id):
-            await cq.answer("USDT deposits are currently unavailable.", show_alert=True)
+            hint = ""
+            if is_admin(cq.from_user.id):
+                missing = await asyncio.to_thread(prime_blockers, cq.from_user.id)
+                if missing:
+                    hint = "\n\nOwner: " + ", ".join(missing)
+            await cq.answer("USDT deposits are currently unavailable." + hint[:180],
+                            show_alert=True)
             return
         await state.clear()
         kb = InlineKeyboardBuilder()
@@ -1530,6 +1571,16 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         kb.button(text="Copy Deposit Address", copy_text=CopyTextButton(text=address))
         kb.button(text="⬅️ Change Network", callback_data="recharge_usdt")
         kb.adjust(1)
+        auto = await asyncio.to_thread(prime_auto_credit)
+        credit_step = (
+            "3. Your balance is credited automatically after confirmation — no TXID "
+            "and no invoice is needed. If nothing arrives within 10 minutes, tap "
+            "✅ Check Payment.\n\n"
+            if auto else
+            "3. After sending, tap ✅ Check Payment — this bot then fetches the "
+            "deposit straight from Prime Pay. (Automatic webhook credit is not "
+            "configured, so the balance is not pushed by itself.)\n\n"
+        )
         await cq.message.answer(
             f"<b>USDT Deposit — {label}</b>\n\n"
             f"Your permanent address: <code>{escape(address)}</code>\n"
@@ -1537,7 +1588,7 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"1. In your wallet, choose <b>USDT</b> and <b>{label}</b> only.\n"
             "2. Copy your address or scan the QR for that exact coin and network. "
             "Do not send other coins or use other networks.\n"
-            "3. Your balance is credited automatically after confirmation. No TXID or invoice is needed. If the credit does not arrive, tap Check Payment.\n\n"
+            + credit_step +
             "Below-minimum transfers wait until deposits of the same coin on the same network reach the minimum.",
             parse_mode="HTML", reply_markup=kb.as_markup(),
         )
@@ -2427,6 +2478,16 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
         cw_url_masked, _src, _ = gateway_settings.status("cwallet_api_url", settings_col)
         bn_key_masked, bn_key_src, _bn_key_set = gateway_settings.status("binance_api_key", settings_col)
         bn_secret_masked, _src, _bn_secret_set = gateway_settings.status("binance_secret", settings_col)
+        pp_key_masked, pp_key_src, pp_key_set = gateway_settings.status("prime_pay_api_key", settings_col)
+        pp_secret_masked, _src, pp_secret_set = gateway_settings.status(
+            "prime_pay_webhook_secret", settings_col)
+        pp_hook = prime_pay.webhook_url() or "https://YOUR-HOST/webhooks/prime-pay"
+        if pp_key_set and pp_secret_set:
+            pp_mode = "auto (webhook) + poll + Check Payment"
+        elif pp_key_set:
+            pp_mode = "poll + Check Payment (no webhook secret)"
+        else:
+            pp_mode = "off — key missing"
         text = (
             "<h2>💳 Payment Gateway Control Center</h2>"
             "<blockquote>⚡ <b>Automated Gateways</b><br>"
@@ -2451,6 +2512,14 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             f"• <b>Cwallet URL:</b> <code>{escape(cw_url_masked)}</code><br>"
             f"• <b>Binance Key:</b> <code>{escape(bn_key_masked)}</code> · <code>{escape(bn_key_src)}</code><br>"
             f"• <b>Binance Secret:</b> <code>{escape(bn_secret_masked)}</code></blockquote>"
+            f"<blockquote>🪙 <b>Static Crypto (Prime Pay USDT)</b><br>"
+            f"• <b>API key:</b> <code>{escape(pp_key_masked)}</code> · <code>{escape(pp_key_src)}</code><br>"
+            f"• <b>Webhook secret:</b> <code>{escape(pp_secret_masked)}</code><br>"
+            f"• <b>Webhook URL:</b> <code>{escape(pp_hook)}</code><br>"
+            f"• <b>Credit mode:</b> <code>{escape(pp_mode)}</code></blockquote>"
+            "<blockquote>💡 <i>Register the webhook URL above in your Prime Wallet account "
+            "to get instant credit. Without it a deposit is still credited by the "
+            "background check (every ~4 min) or by the buyer's ✅ Check Payment.</i></blockquote>"
             "<p>🎛️ <i>Tap any switch below to toggle gateways or configure deposit details:</i></p>"
         )
         kb = _settings_kb(settings)
@@ -2792,6 +2861,9 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
             return
         await state.clear()
         title, hint = GATEWAY_PROMPTS[field]
+        if "{hook}" in hint:            # show the real public webhook URL when known
+            hook = prime_pay.webhook_url() or "https://YOUR-HOST/webhooks/prime-pay"
+            hint = hint.replace("{hook}", escape(hook))
         masked, source, _is_set = gateway_settings.status(field, settings_col)
         extra = (
             "It is stored in the bot database, applied immediately and shown only as "
@@ -3096,7 +3168,73 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
 
         return await asyncio.to_thread(_query)
 
+    # ---- static crypto (Prime Pay): credit deposits without the buyer tapping ----
+    async def _prime_candidates(now):
+        """Users with a saved USDT address that the poller has not checked lately."""
+        def _query():
+            cutoff = now - datetime.timedelta(seconds=PRIME_POLL_INTERVAL_SEC - 60)
+            return list(prime_addresses.find(
+                {"$or": [{"last_auto_check": {"$exists": False}},
+                         {"last_auto_check": {"$lte": cutoff}}]},
+                {"_id": 1},
+            ).limit(PRIME_POLL_BATCH))
+
+        return await asyncio.to_thread(_query)
+
+    async def _prime_notify(tx, balance):
+        try:
+            await bot.send_message(
+                tx["user_id"],
+                "<h2>✅ USDT Deposit Credited</h2>"
+                f"<blockquote>🌐 <b>Network:</b> {escape(str(tx['network']))}\n"
+                f"💵 <b>Received:</b> <code>{escape(str(tx['amount_usdt']))} USDT</code>\n"
+                f"💰 <b>Added:</b> <code>₹{_fmt_amount(tx['amount'], 2)}</code>\n"
+                f"🏦 <b>Balance:</b> <code>₹{_fmt_amount(balance, 2)}</code>\n"
+                f"🆔 <b>Deposit:</b> <code>{escape(str(tx['deposit_id']))}</code></blockquote>",
+                parse_mode="HTML",
+            )
+        except Exception:
+            logger.warning("Prime Pay credit message to %s failed", tx.get("user_id"))
+        await _send_admin_message(
+            f"🪙 <b>USDT Deposit Auto-Credited</b>\n\n"
+            f"{_user_details_text(tx['user_id'])}\n"
+            f"🌐 <b>Network:</b> {escape(str(tx['network']))}\n"
+            f"💵 <b>Received:</b> {escape(str(tx['amount_usdt']))} USDT\n"
+            f"💰 <b>Added (INR):</b> ₹{_fmt_amount(tx['amount'], 2)}\n"
+            f"🆔 <b>Deposit:</b> <code>{escape(str(tx['deposit_id']))}</code>"
+        )
+
+    async def _prime_sweep():
+        """Fetch every pending personal address' deposits and credit them once."""
+        if prime_addresses is None:
+            return
+        settings = get_settings(settings_col)
+        if not settings.get("crypto_enabled", True) or not settings.get("usdt_enabled", True):
+            return
+        key, _ = await asyncio.to_thread(
+            gateway_settings.resolve, "prime_pay_api_key", settings_col)
+        if not key:
+            return
+        now = datetime.datetime.utcnow()
+        for doc in await _prime_candidates(now):
+            uid = doc.get("_id")
+            try:
+                credits, _already = await asyncio.to_thread(
+                    prime_pay.check_deposits, prime_addresses.database, uid, key,
+                    stamp="last_auto_check",
+                    cooldown=PRIME_POLL_INTERVAL_SEC - 60,
+                )
+            except prime_pay.CheckUnavailable:
+                continue
+            except Exception as exc:
+                logger.warning("Prime Pay background check for %s failed: %r", uid, exc)
+                continue
+            for tx, balance in credits:
+                await _prime_notify(tx, balance)
+
     async def _auto_sweep_loop():
+        loop = asyncio.get_running_loop()
+        next_prime_poll = loop.time()          # first pass right away
         while True:
             try:
                 now = datetime.datetime.utcnow()
@@ -3116,6 +3254,13 @@ def register_recharge_handlers(dp, bot, users_col, txns_col, crypto_col, setting
 
             except Exception as exc:
                 print(f"[auto_sweep] error: {exc}")
+
+            if loop.time() >= next_prime_poll:
+                next_prime_poll = loop.time() + PRIME_POLL_INTERVAL_SEC
+                try:
+                    await _prime_sweep()
+                except Exception as exc:
+                    print(f"[prime_poll] error: {exc}")
 
             await asyncio.sleep(AUTO_SWEEP_INTERVAL_SEC)
 

@@ -637,9 +637,11 @@ async def main():
     menu = clone_system_mod.main_menu_markup()
     labels = [[b.text for b in row] for row in menu.inline_keyboard]
     assert labels[0] == ["Buy Telegram Account"], labels
-    assert labels[1] == ["Recharge", "Account"], labels
-    assert labels[2] == ["Refer & Earn", "More"], labels
-    assert labels[3] == ["Support"], labels
+    # 🚀 Social Media Services sits directly under Buy Telegram.
+    assert labels[1] == ["Social Media Services"], labels
+    assert labels[2] == ["Recharge", "Account"], labels
+    assert labels[3] == ["Refer & Earn", "More"], labels
+    assert labels[4] == ["Support"], labels
     callback_data = [b.callback_data for row in menu.inline_keyboard for b in row]
     assert "cl_buy" in callback_data, callback_data
     more_labels = [[b.text for b in row]

@@ -16,7 +16,8 @@ Locked in here (all English, like the main bot):
 * the sectioned owner panel (Business · API · Payments · Pricing · Settings ·
   Statistics) with its own FamPay / UPI / Binance / OxaPay guides,
 * per-slot data isolation, the manual-approval recharge flow,
-* the restart notice and the “one bad clone never kills the main bot” rules.
+* no restart notice at all (the owner removed it) and the
+  “one bad clone never kills the main bot” rules.
 """
 
 import asyncio
@@ -51,6 +52,19 @@ def source(name: str = "clone.py") -> str:
     return (ROOT / name).read_text(encoding="utf-8")
 
 
+class _Cursor(list):
+    """List stand-in that accepts the pyMongo chain ``sort().skip().limit()``."""
+
+    def sort(self, *args, **kwargs):
+        return self
+
+    def skip(self, *args, **kwargs):
+        return self
+
+    def limit(self, *args, **kwargs):
+        return self
+
+
 class _Settings:
     """Tiny in-memory Mongo stand-in (find_one / insert_one / update_one)."""
 
@@ -77,14 +91,43 @@ class _Settings:
         return None
 
     def find(self, flt=None, proj=None):
-        return [dict(d) for d in self.docs.values() if self._match(d, flt)]
+        return _Cursor(dict(d) for d in self.docs.values() if self._match(d, flt))
 
     def count_documents(self, flt=None):
         return len(self.find(flt))
 
+    def distinct(self, field, flt=None):
+        seen, values = set(), []
+        for doc in self.find(flt):
+            value = doc.get(field)
+            if value is not None and value not in seen:
+                seen.add(value)
+                values.append(value)
+        return values
+
     def insert_one(self, doc):
+        if "_id" not in doc:                    # pyMongo mints one for us
+            from bson import ObjectId
+            doc["_id"] = ObjectId()
         self.docs.setdefault(doc["_id"], dict(doc))
         return type("R", (), {"inserted_id": doc["_id"]})()
+
+    def find_one_and_update(self, flt, upd, return_document=None, **kwargs):
+        """``ReturnDocument.AFTER`` (True) returns the updated document."""
+        target = None
+        for doc in self.docs.values():
+            if self._match(doc, flt):
+                target = doc
+                break
+        if target is None:
+            return None
+        before = dict(target)
+        if "$set" in upd:
+            target.update(upd["$set"])
+        if "$inc" in upd:
+            for key, delta in upd["$inc"].items():
+                target[key] = target.get(key, 0) + delta
+        return dict(target) if return_document else before
 
     def update_one(self, flt, upd, upsert=False):
         for doc in list(self.docs.values()):
@@ -490,10 +533,19 @@ class PricingTests(unittest.TestCase):
 class MenuTests(unittest.TestCase):
     def test_main_menu_is_exactly_the_requested_layout(self):
         labels = [[b.text for b in row] for row in clone.main_menu_markup().inline_keyboard]
+        # Buy Telegram first, Social Media Services directly under it (owner
+        # request), then the usual rows.
         self.assertEqual(labels[0], ["Buy Telegram Account"])
-        self.assertEqual(labels[1], ["Recharge", "Account"])
-        self.assertEqual(labels[2], ["Refer & Earn", "More"])
-        self.assertEqual(labels[3], ["Support"])
+        self.assertEqual(labels[1], ["Social Media Services"])
+        self.assertEqual(labels[2], ["Recharge", "Account"])
+        self.assertEqual(labels[3], ["Refer & Earn", "More"])
+        self.assertEqual(labels[4], ["Support"])
+
+    def test_social_media_button_sits_under_buy_telegram(self):
+        rows = clone.main_menu_markup().inline_keyboard
+        callbacks = [[b.callback_data for b in row] for row in rows]
+        self.assertEqual(callbacks[0], ["cl_buy"])
+        self.assertEqual(callbacks[1], ["smm_open"])
 
     def test_more_menu_is_exactly_the_requested_layout(self):
         labels = [[b.text for b in row] for row in clone.more_markup().inline_keyboard]
@@ -1038,12 +1090,16 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.app.bot_title, "Sonu Store")
         self.assertEqual(self.app.username, "sonu_store_bot")
 
-    def test_first_start_is_silent_and_a_restart_messages_the_owner(self):
+    def test_no_restart_message_on_either_start(self):
+        """The owner removed the “Bot Restarted” notice — starting twice is silent."""
         asyncio.run(self.app.start())
         self.assertEqual(self.sent, [])
         asyncio.run(self.app.start())
-        self.assertEqual(self.sent, [(77, clone.RESTART_TEXT)])
-        self.assertEqual(clone.RESTART_TEXT, "✅ Bot Restarted Successfully")
+        self.assertEqual(self.sent, [])
+        self.assertFalse(hasattr(clone.CloneApp, "_notify_restart"))
+        self.assertFalse(hasattr(clone, "RESTART_TEXT"))
+        self.assertNotIn("Bot Restarted",
+                         (ROOT / "clone_app.py").read_text(encoding="utf-8"))
 
     def test_a_dead_clone_records_why_and_leaves_the_registry(self):
         async def boom(*bots, **kwargs):

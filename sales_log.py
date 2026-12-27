@@ -206,7 +206,7 @@ def admin_card(**kwargs) -> str:
 
 
 def smm_card(*, platform=None, service=None, quantity=None, price=None, link_label=None,
-             extras: tuple = (), footer: str | None = None) -> str:
+             extras: tuple = (), footer: str | None = None, via_clone=None) -> str:
     """SMM order post in exactly the same card style."""
     rows: list[str] = []
     if platform:
@@ -220,6 +220,10 @@ def smm_card(*, platform=None, service=None, quantity=None, price=None, link_lab
     if link_label:
         rows.append(_row("🔗", "Link", escape(str(link_label))))
     rows.extend(extras)
+    if via_clone:
+        # Same line as a clone number sale: the card is the store's own, plus
+        # one row that says a clone bot sold it.
+        rows.append(f"🛒 <b>{escape(str(via_clone))}</b>")
     body = "\n".join(rows)
     text = f"<h2>{tick()} New SMM Order Placed</h2><blockquote>{body}</blockquote>"
     if footer is not None:
