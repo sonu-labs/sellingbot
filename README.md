@@ -7,6 +7,8 @@ A production-ready Telegram marketplace bot for digital accounts, social-media s
 - **Clone panel that actually works**: `🔑 API & Stock` opened a `KeyError: 'api_key'` screen and the key prompt refused to save whenever the store call failed, so changing the stock API key never worked. The key is now **saved first, verified second** (with a browser user agent + redirect following), the section renders with a key already saved, and three working buttons — **📦 Check Stock & Balance**, 🔍 **Test Connection** and 🗑 **Remove Key** — show `✅ verified · ₹balance`, the country/number count and when it was scanned
 - **Social Media Services sells for real inside every clone**: the 🚀 button now sits **directly under ✈️ Buy Telegram**, the catalog is no longer “preview only”, and a clone buyer orders, pays from his **clone wallet** and gets status updates from **his own** clone bot. Orders live in `clone_u<owner>_smm_orders`, so the store's SMM shelf stays clean
 - **Two logs for every clone sale**: the clone owner's sales/admin channels get the card first (Premium footer + `• Buy Now •` with **his** handle), then the **main bot** posts the store's copy with one extra line — `🛒 Purchased via Clone Bot` — through the same `clone_sales` queue as number purchases (nothing lost on restart, nothing posted twice)
+- **Clone history, like the main bot**: `📑 History` inside a clone now counts the buyer's **SMM orders and SMM spend** next to numbers and deposits and carries a **🚀 Social Media Orders** button that opens his live order list (🔄 status refresh included); the owner's **Admin → 📊 Statistics** gained a paginated **🚀 SMM Orders · History** screen with every order of *his* clone, buyer, price, status and lifetime revenue — and a clone never messages its owner `Bot Restarted` any more (that feature was removed)
+- **Static-crypto (Prime Pay USDT) deposits fixed**: the USDT screen was hidden behind three things at once — a saved webhook secret, a numeric `PORT` and the key — so a worker deployment answered “USDT deposits are currently unavailable” to every buyer on a perfectly valid key. Now **only the `pws_…` key is required**; the balance arrives by webhook (when registered), by the **~4-minute background deposit poll** (own `last_auto_check` throttle, so it never blocks the buyer's button) or by **✅ Check Payment**, all through one unique ledger entry (`prime_pay:<deposit id>`) so a deposit cannot be credited twice. Settlement no longer needs a replica set (standalone MongoDB falls back to an idempotent credit), the address screen says honestly which mode is active, and **Admin → 💳 Payment Settings** prints the key, the secret, the **exact webhook URL to register** and the credit mode
 - **Every country on one screen**: there is no separate “All Countries” button any more — All-Apps OTP (Server 3) and Server 4 list the complete provider snapshot, **20 countries per page with numbered page buttons (1, 2, 3 …)** exactly like the Server 2 grid, and every country list is sorted **cheapest price first**. Country lists are **snapshot first**: the screen is rendered from the best snapshot already known (fresh, stale, or restored from MongoDB after a restart) and refreshed in the background with a cooldown plus exponential back-off, so provider throttling can never replace the country list with “Route Busy”. The scan itself fires smaller batches (8) with a pause, and tapping a country reuses the snapshot rows instead of a live provider call
 - **One sales log for every server**: Server 1, Server 2, Server 3 (Telegram market and WhatsApp store), All-Apps OTP, Server 4 and SMM all post the *same* card rendered by `sales_log.py` — `✅ New Number Purchase Successful`, one blockquote with a fixed row order (Country → Application → Number → Code → Server → Password → Price → Buyer/User ID/Balance/Profit), masked numbers (`+959…****00`), masked code in the public channel, the owner's Premium tick (`4913490501279154993`) and a `• ✈️ @bot || @updates` footer. The field is always labelled **Code** (never “OTP”), and the public/admin variants differ only by the buyer rows
 - **Binance Pay key + secret in the admin panel**: **Admin → 💳 Payment Settings → 🔑 Binance API Key / 🔐 Binance Secret** (store in MongoDB, masked to the last 4 characters, `panel`/`env` badge, `🗑 Clear Binance Keys`); `auto_pay.get_binance_pay_transactions()` resolves the pair on every call, so a rotated secret signs the next deposit without a redeploy and a missing pair is logged instead of calling out with an empty key
@@ -332,7 +334,9 @@ Every public card carries **only this clone's own handles**:
 
 ### 🚀 Social Media Services inside a clone (real purchases)
 
-The catalog is **not a preview** any more — every clone buyer can order:
+The catalog is **not a preview** any more — every clone buyer can order, and
+every order shows up in his `📑 History` (🚀 Social Media Orders) and in the
+owner's **Admin → 📊 Statistics → 🚀 SMM Orders · History**:
 
 ```
 🚀 Social Media Services → platform → service → quantity → link → ✅ Confirm
@@ -427,8 +431,9 @@ The store key and the store endpoint are not visible inside a clone at all.
 
 ### Restart, crash and management
 
-* On boot every saved clone is started; a worker restart messages each owner
-  `✅ Bot Restarted Successfully` (never on the very first start).
+* On boot every saved clone is started — **silently**: a clone never sends a
+  “Bot Restarted” message to its owner (that feature was removed; a restart is
+  invisible to buyers and to the owner).
 * A dead clone records the reason and only that clone stops — the main bot keeps
   running; shutdown stops all clones gracefully.
 * `Admin Panel → 🤖 Clone Bots` lists every clone with its bot username, owner,
@@ -645,41 +650,55 @@ closed rather than charging guessed prices.
 
 ### USDT automatic deposits (Prime Pay Static Crypto)
 
-1. Run the main bot as a web service with `PORT` set and expose it over HTTPS.
-   The existing health server serves `POST /webhooks/prime-pay`; an HTTPS
-   reverse proxy may terminate TLS. Use MongoDB Atlas or another replica set
-   or sharded cluster: wallet credits and deposit history require transactions.
-2. In Prime Wallet, create a **Static Crypto** merchant account and link your
-   settlement wallet. Save `https://YOUR-HOST/webhooks/prime-pay` as its webhook.
-3. In the bot's private chat open **Admin → Payment Settings** (or
-   `/paymentsettings`), then set **Prime Pay API Key** (`pws_…`) and **Prime Pay
-   Webhook Secret**. Both are masked and stored server-side in MongoDB; protect
-   database access. `PRIME_PAY_API_KEY` and `PRIME_PAY_WEBHOOK_SECRET` are optional
-   environment fallbacks. Keep the same merchant account when rotating keys:
-   saved user addresses are tied to that account.
-4. Open **Recharge → Crypto & USDT → USDT → BEP20 or Polygon**. The first
-   selection provisions and saves one permanent address per Telegram user.
-   The selected network must be advertised for USDT by Prime Pay before the bot
-   displays payment instructions. Verify both networks on your merchant account
-   and test a small deposit through the public webhook before going live.
+**Only one thing is required: the `pws_…` API key.** The webhook is an optional
+speed-up, not a gate — a missing secret, a missing `PORT` or a worker-only
+deployment no longer hides the USDT screen (that combination used to answer
+“USDT deposits are currently unavailable” to every buyer).
 
-The bot only credits signed `deposit.received` events for supported USDT
-networks and known addresses. A unique ledger entry and the wallet update commit
-in the same transaction. Successful credits appear in Deposit History; Telegram
-sends a best-effort success message, never a confirming message. Below-minimum
-transfers wait until the provider releases them. No invoice, TXID entry or
-polling is required. If the webhook misses a credit, **Check Payment** checks the
-user’s latest 100 deposits (at most once per 30 seconds) and uses the same ledger
-as the webhook to avoid duplicate credits. This mode is main-bot only. The USDT switch stops new address access,
-not settlement of transfers sent to previously issued addresses. Legacy Cwallet
-TXID buttons still allow completion of prior deposits. Other payment methods
-are unchanged.
+1. In Prime Wallet, create a **Static Crypto** merchant account and link your
+   settlement wallet.
+2. In the bot's private chat open **Admin → Payment Settings** (or
+   `/paymentsettings`) and set **Prime Pay API Key** (`pws_…`). The panel shows
+   the key masked, the secret, the **exact webhook URL to register** and the
+   current credit mode. `PRIME_PAY_API_KEY` / `PRIME_PAY_WEBHOOK_SECRET` remain
+   optional environment fallbacks. Keep the same merchant account when rotating
+   keys: saved addresses are tied to that account.
+3. Open **Recharge → 🪙 Crypto & USDT (Auto) → 💵 USDT — Direct Network (Auto) →
+   BEP20 / Polygon**. The first selection provisions and saves one permanent
+   address per Telegram user; the network must be advertised for USDT by Prime
+   Pay before the bot shows payment instructions.
+4. **Crediting happens in three independent ways**, so a deposit is never lost:
+   * **webhook** — run the bot as a web service with `PORT` (or set
+     `PUBLIC_URL` / `RENDER_EXTERNAL_URL`), register
+     `https://YOUR-HOST/webhooks/prime-pay` plus the signing secret in Prime
+     Wallet, and the balance arrives seconds after confirmation;
+   * **background poll** — every ~4 minutes the bot fetches the deposits of up
+     to 20 saved addresses (its own `last_auto_check` throttle) and credits
+     them, so a buyer does not have to do anything;
+   * **✅ Check Payment** — the buyer's manual button (one check per 30 s).
 
-#### Clone SMM catalog preview
+Every path funnels into the same ledger entry (`prime_pay:<deposit id>`), so the
+same deposit can never be credited twice — the unique `_id` is the guard. On a
+standalone MongoDB (no replica set) transactions are rejected; the credit then
+runs without a session and the unique ledger entry still makes it exactly-once.
+Successful credits appear in Deposit History and the buyer/admins get a card.
+Below-minimum transfers wait until the provider releases them. The USDT switch
+stops new address access, not settlement of transfers sent to previously issued
+addresses. Legacy Cwallet TXID buttons still complete prior deposits. This mode
+is main-bot only; other payment methods are unchanged.
 
-Clone buyers can browse the main store's live SMM platforms, categories and
-service descriptions. Clone owners set **SMM Profit** under **Admin → Pricing**;
-the preview applies that percentage over the main-store rate. Clone checkout
-is not enabled: browsing does not debit either wallet or place a provider
-order. A catalog sync in the main bot is reflected in clones without copying
-services or sharing API keys with clone owners.
+#### Clone SMM (real purchases + history)
+
+Clone buyers browse the main store's live SMM platforms, categories and service
+descriptions and **really buy**: the wallet of that clone is charged (store price
++ the owner's **SMM Profit** from **Admin → Pricing**), the order lands in the
+clone's own `clone_u<owner>_smm_orders` collection, the clone's own bot polls the
+status, the clone's sales/admin channels get the card first, and the **store**
+log then gets its copy with `🛒 Purchased via Clone Bot`. The store shelf, stock
+and provider keys are untouched — a clone never shares the store's panel key.
+
+**History:** `📑 History` in a clone shows the buyer's numbers, deposits and a
+new `🚀 Social Media Orders` button (same list as the SMM center, with a 🔄 status
+refresh); the history card also prints the SMM order count and total spend. The
+owner gets a paginated **Admin → 📊 Statistics → 🚀 SMM Orders · History** screen
+with every order, its buyer, price and status, plus lifetime revenue.

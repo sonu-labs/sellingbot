@@ -945,6 +945,11 @@ def admin_section_markup(section: str, cfg: dict) -> InlineKeyboardMarkup:
             [premium_button(text="➕ Add Balance", callback_data="cl_addbal")],
             [premium_button(text="✂️ Cut Balance", callback_data="cl_cutbal")],
         ]
+    elif section == "stats":
+        rows = [
+            [premium_button(text="🚀 SMM Orders · History",
+                            callback_data="cl_smm_all:0")],
+        ]
     elif section == "settings":
         rows = [
             [premium_button(

@@ -8391,7 +8391,7 @@ register_otp_admin_handlers(
 )
 
 # Clone bots: the admin hub + the user "My Own Bot" flow live in clone.py;
-# `main()` starts every saved slot and clones announce their own restarts.
+# `main()` starts every saved slot and a clone never announces a restart.
 clone_system.register_hub_handlers(
     dp=dp, bot=bot, settings_col=settings_col, db=db,
     admin_ids=ADMIN_IDS, is_admin=is_admin,

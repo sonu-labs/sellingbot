@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 import pymongo
 import requests
 from aiohttp import web
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import ConfigurationError, DuplicateKeyError, OperationFailure
 
 from config import USD_TO_INR
 
@@ -22,6 +22,24 @@ LABELS = {'bsc': 'BEP20 (BNB Smart Chain)', 'polygon': 'Polygon'}
 ADDRESS = re.compile(r'0x[0-9a-fA-F]{40}')
 AMOUNT = re.compile(r'[0-9]{1,15}(?:\.[0-9]{1,18})?')
 log = logging.getLogger(__name__)
+
+
+def webhook_url():
+    """The public URL the wallet must POST to, or ``''`` when the host is unknown.
+
+    The bot only exposes this route when it also starts its web server (``PORT``
+    on Render, or any of the public-URL variables below), so the admin panel can
+    print the exact value to paste into Prime Wallet instead of a placeholder.
+    """
+    for name in ('PUBLIC_URL', 'RENDER_EXTERNAL_URL', 'WEBHOOK_BASE_URL',
+                 'BASE_URL', 'SERVICE_URL_0', 'SERVICE_URL'):
+        base = (os.getenv(name) or '').strip()
+        if base.startswith(('http://', 'https://')):
+            return base.rstrip('/') + PATH
+    port = (os.getenv('PORT') or '').strip()
+    if port.isdigit():
+        return f'<your-host>{PATH}'      # served on :PORT, host only the deploy knows
+    return ''
 
 
 def provision(addresses, uid, key):
@@ -97,7 +115,7 @@ def settle(db, data):
           'amount_usdt': raw_amount, 'amount': amount, 'amount_inr': amount,
           'status': 'paid', 'created_at': now, 'settled_at': now}
 
-    def credit(session):
+    def credit(session=None):
         if db.transactions.find_one({'_id': tx['_id']}, session=session):
             return None
         db.transactions.insert_one(tx.copy(), session=session)
@@ -114,13 +132,39 @@ def settle(db, data):
                                     'referral_earnings': commission}}, session=session)
         return tx, user['balance']
 
-    with db.client.start_session() as session:
+    def credit_once():
+        """Exactly-once credit without a session, for standalone MongoDB."""
+        try:
+            return credit()
+        except DuplicateKeyError:      # a parallel webhook/poll won the race
+            return None
+
+    try:
+        session_ctx = db.client.start_session()
+    except (OperationFailure, ConfigurationError, AttributeError) as exc:
+        log.warning('Prime Pay: no session support (%s) — crediting without a transaction', exc)
+        return credit_once()
+    with session_ctx as session:
         try:
             return session.with_transaction(credit, write_concern=pymongo.WriteConcern('majority'))
         except DuplicateKeyError:
             if db.transactions.find_one({'_id': tx['_id']}):
                 return None
             raise
+        except (OperationFailure, ConfigurationError) as exc:
+            # MongoDB on a standalone/sharded-without-mongos deployment rejects
+            # transactions; the unique ``_id`` on the transaction still keeps a
+            # double webhook + manual check from crediting the same deposit twice.
+            if not _transactions_unsupported(exc):
+                raise
+            log.warning('Prime Pay: transactions unsupported (%s) — idempotent fallback', exc)
+            return credit_once()
+
+
+def _transactions_unsupported(exc) -> bool:
+    text = str(exc).lower()
+    return (getattr(exc, 'code', None) in (20, 251, 263)
+            or 'replica set' in text or 'mongos' in text or 'transaction' in text)
 
 
 
@@ -128,13 +172,18 @@ class CheckUnavailable(Exception):
     """Address missing or per-user manual check cooldown not elapsed."""
 
 
-def check_deposits(db, uid, key):
-    """Check the requesting user's deposits and reuse webhook settlement."""
+def check_deposits(db, uid, key, *, stamp='last_manual_check', cooldown=30):
+    """Check the requesting user's deposits and reuse webhook settlement.
+
+    ``stamp``/``cooldown`` let the background poller keep its own, slower
+    throttle (``last_auto_check``) so a poll never blocks the buyer's own
+    ✅ Check Payment button.
+    """
     now = datetime.now(timezone.utc)
     claim = db.prime_pay_addresses.update_one(
-        {'_id': uid, '$or': [{'last_manual_check': {'$exists': False}},
-                              {'last_manual_check': {'$lte': now - timedelta(seconds=30)}}]},
-        {'$set': {'last_manual_check': now}},
+        {'_id': uid, '$or': [{stamp: {'$exists': False}},
+                              {stamp: {'$lte': now - timedelta(seconds=cooldown)}}]},
+        {'$set': {stamp: now}},
     )
     if not claim.modified_count:
         raise CheckUnavailable

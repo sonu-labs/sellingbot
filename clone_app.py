@@ -41,7 +41,6 @@ from clone_core import (
     effective_profit,
     LAST_ERROR,
     REGISTRY,
-    RESTART_TEXT,
     TASKS,
     api_base,
     api_buy,
@@ -61,7 +60,6 @@ from clone_core import (
     reason_short,
     register_referral,
     transfer_balance,
-    update_clone_settings,
     ApiError,
 )
 import clone_ui as ui
@@ -658,6 +656,9 @@ class CloneApp:
                                      text=ui._t(account, "btn_deposits"),
                                      callback_data="cl_deposits")],
                                 [ui.premium_button(
+                                    text="🚀 Social Media Orders",
+                                    callback_data="smm_history")],
+                                [ui.premium_button(
                                     text=f"⬅️ {ui.label(account, 'back')}",
                                     callback_data="cl_more")],
                             ]))
@@ -780,9 +781,16 @@ class CloneApp:
             self.users.find_one({"_id": user_id}) or {"_id": user_id})
         orders = list(self.orders.find({"user_id": user_id}))
         deposits = list(self.deposits.find({"user_id": user_id}))
+        smm = list(self.smm_orders.find({"user_id": user_id}))
         approved = [d for d in deposits if str(d.get("status")) == "approved"]
         spent = sum(float(o.get("price") or 0) for o in orders)
+        smm_spent = sum(float(o.get("price") or 0) for o in smm)
         added = sum(float(d.get("amount") or 0) for d in approved)
+        smm_line = (
+            f"<br>🚀 <b>SMM orders:</b> <code>{len(smm)}</code> · "
+            f"💸 <b>Spent:</b> <code>{ui.display_money(account, smm_spent)}</code>"
+            if smm else ""
+        )
         return (
             f"<h2>{ui._t(account, 'history_title')}</h2>"
             "<blockquote>"
@@ -792,6 +800,7 @@ class CloneApp:
             f"{ui._t(account, 'lbl_recharges')} <code>{len(approved)}</code> · "
             f"{ui._t(account, 'lbl_added')} "
             f"<code>{ui.display_money(account, added)}</code>"
+            f"{smm_line}"
             "</blockquote>"
             f"<p>👇 <i>{ui._t(account, 'history_open')}</i></p>"
         )
@@ -1344,8 +1353,6 @@ class CloneApp:
                     self.smm_background(), name=f"clone-smm-{self.slot}")
             except Exception as exc:            # pragma: no cover
                 logger.error("clone %s SMM checker failed to start: %r", self.slot, exc)
-        # “✅ Bot Restarted Successfully” — silent on the very first start.
-        await self._notify_restart()
         try:
             await self.dp.start_polling(
                 self.bot,
@@ -1360,23 +1367,6 @@ class CloneApp:
             logger.error("clone %s polling stopped: %r", self.slot, exc)
         finally:
             REGISTRY.pop(self.slot, None)
-
-    async def _notify_restart(self) -> None:
-        """Short “Bot Restarted Successfully” to the owner after a restart.
-
-        The very first start of a fresh clone stays silent — the main bot has
-        just told the owner that his clone is ready.
-        """
-        try:
-            first = not bool(self.settings().get("started_once"))
-            if first:
-                update_clone_settings(self.settings_doc, started_once=True)
-                return
-            if not self.owner_id:
-                return
-            await self.bot.send_message(self.owner_id, RESTART_TEXT)
-        except Exception as exc:
-            logger.warning("clone %s restart notice failed: %r", self.slot, exc)
 
     async def stop(self) -> None:
         self._stopping = True

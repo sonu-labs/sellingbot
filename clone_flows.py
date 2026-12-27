@@ -769,6 +769,96 @@ def register_admin_handlers(app, dp, show_home) -> None:
                        ui.admin_section_markup(section, cfg))
         await cq.answer()
 
+    # ---------- owner: full SMM order history (like the main bot's) ----------
+    SMM_PAGE = 8
+    SMM_DOTS = {"completed": "🟢", "partial": "🔵", "processing": "🟡",
+                "pending": "🟡", "in progress": "🟡", "canceled": "🔴",
+                "cancelled": "🔴", "refunded": "🔴"}
+
+    def _smm_stamp(doc: dict) -> float:
+        """Sort key that survives datetime *and* legacy numeric timestamps."""
+        when = doc.get("created_at")
+        try:
+            return float(when.timestamp())
+        except AttributeError:
+            try:
+                return float(when or 0)
+            except (TypeError, ValueError):
+                return 0.0
+
+    @dp.callback_query(F.data.startswith("cl_smm_all"))
+    async def cb_smm_all(cq: CallbackQuery, state: FSMContext):
+        if not app.is_owner(cq.from_user.id):
+            return await cq.answer("Only the owner can use this.", show_alert=True)
+        await state.clear()
+        try:
+            page = max(0, int(cq.data.split(":", 1)[1]))
+        except (IndexError, ValueError):
+            page = 0
+        docs = list(app.smm_orders.find({}))
+        docs.sort(key=_smm_stamp, reverse=True)
+        total = len(docs)
+        revenue = 0.0
+        done = 0
+        for doc in docs:
+            try:
+                revenue += float(doc.get("price") or 0)
+            except (TypeError, ValueError):
+                pass
+            if str(doc.get("status") or "").strip().casefold() == "completed":
+                done += 1
+        pages = max(1, math.ceil(total / SMM_PAGE))
+        page = min(page, pages - 1)
+        chunk = docs[page * SMM_PAGE:(page + 1) * SMM_PAGE]
+        blocks = []
+        for doc in chunk:
+            status = str(doc.get("status") or "pending")
+            dot = SMM_DOTS.get(status.strip().casefold(), "⚪")
+            when = doc.get("created_at")
+            stamp = when.strftime("%d %b %Y, %H:%M") if hasattr(when, "strftime") else "—"
+            platform = str(doc.get("platform_emoji") or "📱")
+            service = str(doc.get("service_name") or "SMM order")[:40]
+            quantity = doc.get("quantity")
+            try:
+                quantity_txt = f"{int(quantity):,}"
+            except (TypeError, ValueError):
+                quantity_txt = "—"
+            blocks.append(
+                "<blockquote>"
+                f"{dot} <b>{platform} {ui._esc(service)}</b><br>"
+                f"🆔 <code>{ui._esc(doc.get('_id'))}</code><br>"
+                f"🔢 <b>Qty:</b> <code>{quantity_txt}</code> · "
+                f"💰 <b>Price:</b> <code>{money(doc.get('price'))}</code><br>"
+                f"📊 <b>Status:</b> <code>{ui._esc(status)}</code><br>"
+                f"👤 <b>Buyer:</b> <code>{ui._esc(doc.get('user_id'))}</code> · "
+                f"🕒 <i>{ui._esc(stamp)} UTC</i>"
+                "</blockquote>"
+            )
+        if not blocks:
+            blocks = ["<blockquote>💤 <i>No SMM order has been placed in this bot yet.</i></blockquote>"]
+        text = (
+            "<h2>🚀 SMM Order History</h2>"
+            "<blockquote>"
+            f"📦 <b>Orders:</b> <code>{total:,}</code> · "
+            f"✅ <b>Completed:</b> <code>{done:,}</code><br>"
+            f"💰 <b>Revenue:</b> <code>{money(revenue)}</code>"
+            "</blockquote>"
+            + "".join(blocks)
+            + f"<p>📄 <i>Page {page + 1}/{pages}</i></p>"
+        )
+        rows = []
+        nav = []
+        if page > 0:
+            nav.append(premium_button(text="⬅️ Newer", callback_data=f"cl_smm_all:{page - 1}"))
+        if page + 1 < pages:
+            nav.append(premium_button(text="Older ➡️", callback_data=f"cl_smm_all:{page + 1}"))
+        if nav:
+            rows.append(nav)
+        rows.append([premium_button(text="🔄 Refresh", callback_data=f"cl_smm_all:{page}")])
+        rows.append([premium_button(text="⬅️ Statistics", callback_data="cl_adm:stats")])
+        await app.show(cq.message, text, InlineKeyboardMarkup(inline_keyboard=rows))
+        await cq.answer()
+
     @dp.callback_query(F.data.startswith("cl_toggle:"))
     async def cb_toggle(cq: CallbackQuery):
         if not app.is_owner(cq.from_user.id):

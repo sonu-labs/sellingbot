@@ -34,7 +34,6 @@ SELLING_MARKUP = 1.2            # website formula: provider USD × 1.2 × ₹100
 DEFAULT_MARKUP = 10.0
 DEFAULT_MIN_DEPOSIT = 50.0
 DEFAULT_REFERRAL_PERCENT = 2.0
-RESTART_TEXT = "✅ Bot Restarted Successfully"
 
 TOKEN_RE = re.compile(r"^\d{5,12}:[A-Za-z0-9_-]{30,}$")
 
@@ -664,7 +663,6 @@ CLONE_DEFAULTS = {
     "min_deposit": DEFAULT_MIN_DEPOSIT,
     "referral_percent": DEFAULT_REFERRAL_PERCENT,
     "maintenance": False,
-    "started_once": False,
     # payments — every provider is per clone (the owner's own account)
     "fampay_key": None,
     "fampay_upi": None,

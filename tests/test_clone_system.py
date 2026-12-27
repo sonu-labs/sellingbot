@@ -16,7 +16,8 @@ Locked in here (all English, like the main bot):
 * the sectioned owner panel (Business · API · Payments · Pricing · Settings ·
   Statistics) with its own FamPay / UPI / Binance / OxaPay guides,
 * per-slot data isolation, the manual-approval recharge flow,
-* the restart notice and the “one bad clone never kills the main bot” rules.
+* no restart notice at all (the owner removed it) and the
+  “one bad clone never kills the main bot” rules.
 """
 
 import asyncio
@@ -1089,12 +1090,16 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.app.bot_title, "Sonu Store")
         self.assertEqual(self.app.username, "sonu_store_bot")
 
-    def test_first_start_is_silent_and_a_restart_messages_the_owner(self):
+    def test_no_restart_message_on_either_start(self):
+        """The owner removed the “Bot Restarted” notice — starting twice is silent."""
         asyncio.run(self.app.start())
         self.assertEqual(self.sent, [])
         asyncio.run(self.app.start())
-        self.assertEqual(self.sent, [(77, clone.RESTART_TEXT)])
-        self.assertEqual(clone.RESTART_TEXT, "✅ Bot Restarted Successfully")
+        self.assertEqual(self.sent, [])
+        self.assertFalse(hasattr(clone.CloneApp, "_notify_restart"))
+        self.assertFalse(hasattr(clone, "RESTART_TEXT"))
+        self.assertNotIn("Bot Restarted",
+                         (ROOT / "clone_app.py").read_text(encoding="utf-8"))
 
     def test_a_dead_clone_records_why_and_leaves_the_registry(self):
         async def boom(*bots, **kwargs):

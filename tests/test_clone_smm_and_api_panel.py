@@ -429,6 +429,44 @@ class CloneSmmPurchaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SMM orders", text)
         self.assertIn("₹60.00", text)
 
+    async def test_buyer_history_counts_and_opens_the_smm_orders(self):
+        await self._order()
+        call = await self.h.cb("cl_history", user_id=BUYER)
+        self.assertIn("SMM orders", call.message.text)
+        self.assertIn("₹60.00", call.message.text)
+        buttons = [b.callback_data for row in call.message.reply_markup.inline_keyboard
+                   for b in row]
+        self.assertIn("smm_history", buttons)
+        # …and the button really opens this buyer's order list
+        opened = await self.h.cb("smm_history", call.message, user_id=BUYER)
+        self.assertIn("Telegram Members", opened.message.text)
+        self.assertIn("₹60.00", opened.message.text)
+
+    async def test_owner_history_lists_every_clone_smm_order(self):
+        await self._order()
+        stats = await self.h.cb("cl_adm:stats")
+        buttons = [b.callback_data for row in stats.message.reply_markup.inline_keyboard
+                   for b in row]
+        self.assertIn("cl_smm_all:0", buttons)
+        call = await self.h.cb("cl_smm_all:0")
+        text = call.message.text
+        self.assertIn("SMM Order History", text)
+        self.assertIn("Telegram Members", text)
+        self.assertIn("₹60.00", text)
+        self.assertIn(str(BUYER), text)
+        self.assertIn("Page 1/1", text)
+        back = [b.callback_data for row in call.message.reply_markup.inline_keyboard
+                for b in row]
+        self.assertIn("cl_adm:stats", back)
+
+    async def test_owner_smm_history_is_owner_only(self):
+        call = await self.h.cb("cl_smm_all:0", user_id=BUYER)
+        self.assertTrue(any("Only the owner" in str(t or "") for t, _a in call.toasts))
+
+    async def test_owner_history_shows_an_empty_state(self):
+        call = await self.h.cb("cl_smm_all:0")
+        self.assertIn("No SMM order", call.message.text)
+
     async def test_clone_smm_orders_never_mix_between_owners(self):
         other = clone_core.owner_collections(self.db, 1234)
         self.assertEqual(other["smm_orders"].count_documents({}), 0)
